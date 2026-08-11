@@ -1,0 +1,5025 @@
+---
+title: "PAF Calculation & Spatial Regression Analysis"
+format: html
+author: Novhita Paembonan
+editor: visual
+---
+
+```{r include=FALSE}
+knitr::opts_chunk$set(message = FALSE, warning = FALSE)
+```
+
+## Libraries
+
+```{r libraries, include=TRUE, warning=FALSE, message=FALSE}
+
+# Load libraries
+library(here) # for project-relative paths 
+
+# Core Data Manipulation & Visualization 
+# (Includes dplyr, tidyr, ggplot2, stringr, tibble, purrr)
+library(tidyverse)
+library(readxl)
+library(writexl)
+library(janitor)
+library(knitr)
+library(scales)
+
+# Spatial Data Processing & Mapping
+library(sf)
+library(tmap)     
+library(leaflet)
+library(spdep) # Spatial weights & Moran's I
+library(SpatialEpi)
+library(ggspatial)
+library(ggrepel)
+
+# Plotting Utilities & Layouts
+library(cowplot)
+library(patchwork)
+library(ggpubr)
+library(RColorBrewer)
+library(grid) # For showing map's grid
+
+# Statistical Modeling & Regression
+library(betareg)
+library(corrplot)
+library(car) # For multicollinearity check (VIF)
+
+# Bayesian Spatial Modeling (INLA)
+# Note for collaborators: INLA is not available on CRAN. 
+# If not installed, run the following two lines in R console:
+# install.packages("INLA", repos = "[https://inla.r-inla-download.org/R/stable](https://inla.r-inla-download.org/R/stable)", dep = TRUE)
+# install.packages("fmesher")
+library(INLA)
+```
+
+# Project Directories
+
+```{r project directories}
+# Create required project directories if they do not exist
+required_dirs <- c(
+  here("Cluster Maps"),
+  here("Analysis Plots"),
+  here("Combined PAF Maps", "Residual Maps")
+)
+
+for (dir_path in required_dirs) {
+  if (!dir.exists(dir_path)) {
+    dir.create(dir_path, recursive = TRUE)
+  }
+}
+```
+
+# PHA Final Dataset
+
+Read the PHA final dataset
+
+```{r}
+pha_map_final <- readRDS(here("pha_map_final.rds"))
+```
+
+# Global Spatial Autocorrelation
+
+Clean the 32 rows in the map which have missing values
+
+```{r cleaned_map}
+
+# Create a cleaned spatial dataset by filtering pha_map_final
+# Retain only the rows with valid dementia data (non-NA) to ensure 
+# that all calculated variables are preserved.
+pha_map_smooth <- pha_map_final %>%
+  filter(!is.na(dementia_asr))
+
+# Verify the total number of remaining rows/areas
+nrow(pha_map_smooth) 
+
+```
+
+# Spatial Weight Matrix
+
+## Queen Contingency
+
+Checking area neigbourhood
+
+```{r}
+# Create a neighbor list using Queen contiguity
+nb <- poly2nb(pha_map_smooth, queen = TRUE)
+
+summary(nb)
+
+```
+
+```{r}
+# Assign weights to the neighbors
+# style = "W" means row-standardized (standard for Moran's I)
+lw <- nb2listw(nb, style = "W", zero.policy = TRUE)
+```
+
+## Spatial Smoothing
+
+```{r}
+# Prepare expected counts and population vectors for Empirical Bayes local
+# We use as.numeric() to ensure pure vectors
+pop_18 <- as.numeric(pha_map_smooth$pop_18)
+pop_15 <- as.numeric(pha_map_smooth$pop_15)
+pop_65 <- as.numeric(pha_map_smooth$pop_65_plus)
+
+# Ensure no zero populations to prevent EBlocal internal errors
+pop_18[pop_18 <= 0 | is.na(pop_18)] <- 1
+pop_15[pop_15 <= 0 | is.na(pop_15)] <- 1
+pop_65[pop_65 <= 0 | is.na(pop_65)] <- 1
+```
+
+## Empirical Bayes Smoothing
+
+```{r}
+# --- Group 1: 18+ Population Factors ---
+# Smoking
+ri_smoking <- as.numeric((pha_map_smooth$smoker_asr / 100) * pop_18)
+ri_smoking[is.na(ri_smoking)] <- 0
+eb_smoking <- EBlocal(ri = ri_smoking, ni = pop_18, nb = nb, zero.policy = TRUE)
+pha_map_smooth$smoking_smooth <- eb_smoking$est * 100
+
+# Hypertension (HBP)
+ri_hbp <- as.numeric((pha_map_smooth$hbp_asr / 100) * pop_18)
+ri_hbp[is.na(ri_hbp)] <- 0
+eb_hbp <- EBlocal(ri = ri_hbp, ni = pop_18, nb = nb, zero.policy = TRUE)
+pha_map_smooth$hbp_smooth <- eb_hbp$est * 100
+
+# Obesity
+ri_obesity <- as.numeric((pha_map_smooth$obese_asr / 100) * pop_18)
+ri_obesity[is.na(ri_obesity)] <- 0
+eb_obesity <- EBlocal(ri = ri_obesity, ni = pop_18, nb = nb, zero.policy = TRUE)
+pha_map_smooth$obesity_smooth <- eb_obesity$est * 100
+
+
+# --- Group 2: 15+ Population Factors ---
+# Physical Inactivity
+ri_phys <- as.numeric((pha_map_smooth$physical_inactivity_asr / 100) * pop_15)
+ri_phys[is.na(ri_phys)] <- 0
+eb_phys <- EBlocal(ri = ri_phys, ni = pop_15, nb = nb, zero.policy = TRUE)
+pha_map_smooth$physical_inactivity_smooth <- eb_phys$est * 100
+
+# Alcohol
+ri_alcohol <- as.numeric((pha_map_smooth$alcohol_asr / 100) * pop_15)
+ri_alcohol[is.na(ri_alcohol)] <- 0
+eb_alcohol <- EBlocal(ri = ri_alcohol, ni = pop_15, nb = nb, zero.policy = TRUE)
+pha_map_smooth$alcohol_smooth <- eb_alcohol$est * 100
+
+# Diabetes
+ri_diabetes <- as.numeric((pha_map_smooth$diabetes_asr / 100) * pop_15)
+ri_diabetes[is.na(ri_diabetes)] <- 0
+eb_diabetes <- EBlocal(ri = ri_diabetes, ni = pop_15, nb = nb, zero.policy = TRUE)
+pha_map_smooth$diabetes_smooth <- eb_diabetes$est * 100
+
+# Mental Health
+ri_mental <- as.numeric((pha_map_smooth$mental_health_asr / 100) * pop_15)
+ri_mental[is.na(ri_mental)] <- 0
+eb_mental <- EBlocal(ri = ri_mental, ni = pop_15, nb = nb, zero.policy = TRUE)
+pha_map_smooth$mental_health_smooth <- eb_mental$est * 100
+
+# Low Education
+ri_educ <- as.numeric((pha_map_smooth$low_education_asr / 100) * pop_15)
+ri_educ[is.na(ri_educ)] <- 0
+eb_educ <- EBlocal(ri = ri_educ, ni = pop_15, nb = nb, zero.policy = TRUE)
+pha_map_smooth$low_edu_smooth <- eb_educ$est * 100
+
+
+# --- Group 3: 65+ Population Factor ---
+# Social Isolation
+ri_social <- as.numeric((pha_map_smooth$soc_iso_asr / 100) * pop_65)
+ri_social[is.na(ri_social)] <- 0
+eb_social <- EBlocal(ri = ri_social, ni = pop_65, nb = nb, zero.policy = TRUE)
+pha_map_smooth$social_iso_smooth <- eb_social$est * 100
+```
+
+### Comparison ASR Before and After Smoothing
+
+```{r}
+
+# Group 1: 18+ Population
+cat("--- HYPERTENSION (HBP) ---\n")
+summary(pha_map_smooth$hbp_asr)
+summary(pha_map_smooth$hbp_smooth)
+
+cat("--- SMOKING ---\n")
+summary(pha_map_smooth$smoker_asr)
+summary(pha_map_smooth$smoking_smooth)
+
+cat("--- OBESITY ---\n")
+summary(pha_map_smooth$obese_asr)
+summary(pha_map_smooth$obesity_smooth)
+
+# Group 2: 15+ Population
+cat("--- PHYSICAL INACTIVITY ---\n")
+summary(pha_map_smooth$physical_inactivity_asr)
+summary(pha_map_smooth$physical_inactivity_smooth)
+
+cat("--- ALCOHOL ---\n")
+summary(pha_map_smooth$alcohol_asr)
+summary(pha_map_smooth$alcohol_smooth)
+
+cat("--- DIABETES ---\n")
+summary(pha_map_smooth$diabetes_asr)
+summary(pha_map_smooth$diabetes_smooth)
+
+cat("--- MENTAL HEALTH ---\n")
+summary(pha_map_smooth$mental_health_asr)
+summary(pha_map_smooth$mental_health_smooth)
+
+cat("--- LOW EDUCATION ---\n")
+summary(pha_map_smooth$low_education_asr)
+summary(pha_map_smooth$low_edu_smooth)
+
+# Group 3: 65+ Population
+cat("--- SOCIAL ISOLATION ---\n")
+summary(pha_map_smooth$soc_iso_asr)
+summary(pha_map_smooth$social_iso_smooth)
+
+```
+
+### Methodology Notes: Evaluation of Spatial Empirical Bayes (EB) Smoothing on ASR
+
+-   **Evidence of Global Distribution Preservation:** Comparison across all nine modifiable risk factors demonstrates that the central tendencies (Mean and Median) remain virtually unaltered post-smoothing. This confirms that the local EB algorithm successfully minimizes localized variance without introducing systematic bias or altering the macro-level epidemiological profile of the national dataset.
+
+-   **Effective Variance Contraction (Shrinkage Effect):** A systematic contraction of data ranges is highly visible across all metrics. Extreme maximum values (e.g., Obesity dropping from 55.26% to 54.94%; Social Isolation dropping from 41.17% to 40.37%) were pulled downward, while unstable minimum values were adjusted upward. This statistical adjustment effectively dampens stochastic noise and artifactual outliers caused by small boundary populations or localized sampling fluctuations.
+
+-   **Methodological Justification for Spatial Modeling:** The stabilization of these risk factor profiles confirms that the smoothed age-standardized rates (ASR) provide a far more reliable, noise-free foundation for computing individual and Combined PAFs. It ensures that the subsequent Bayesian hierarchical models (BYM2 via R-INLA) evaluate structural spatial associations rather than random geographical noise.
+
+### Data Reliability Check
+
+```{r}
+
+ggplot(pha_map_smooth, aes(x = smoker_asr, 
+                           y = smoking_smooth, 
+                           color = tot_pop)) +
+  geom_point(alpha = 0.6) +
+  geom_abline(intercept = 0, slope = 1, color = "red", linetype = "dashed") +
+  scale_color_viridis_c(trans = "log") +
+  labs(title = "Smoothing Effect on Smoking ASR based on PHA Population",
+       x = "Original Smoking ASR", y = "Smoothed Smoking ASR") +
+  theme_minimal()
+
+```
+
+```{r}
+ggplot(pha_map_smooth, aes(x = alcohol_asr, 
+                           y = alcohol_smooth, 
+                           color = tot_pop)) +
+  geom_point(alpha = 0.6) +
+  geom_abline(intercept = 0, slope = 1, color = "red", linetype = "dashed") +
+  scale_color_viridis_c(trans = "log") +
+  labs(title = "Smoothing Effect on Alcohol Consumption ASR based on PHA Population",
+       x = "Original Alcohol Consumption ASR", 
+       y = "Smoothed Alcohol Consumption ASR") +
+  theme_minimal()
+
+```
+
+```{r}
+pha_map_smooth %>%
+  st_drop_geometry() %>%
+  summarise(
+    # Smoking
+    sd_smoke_orig = sd(smoker_asr, na.rm = TRUE),
+    sd_smoke_smooth = sd(smoking_smooth, na.rm = TRUE), 
+    
+    # Alcohol
+    sd_alcohol_orig = sd(alcohol_asr, na.rm = TRUE),
+    sd_alcohol_smooth = sd(alcohol_smooth, na.rm = TRUE))
+
+```
+
+# PAF Calculation
+
+## Adding proportion that will be used to calculate PAF
+
+```{r}
+
+risk_factors_smooth <- c("smoking_smooth", "hbp_smooth", "obesity_smooth",
+                         "physical_inactivity_smooth", "alcohol_smooth", 
+                         "diabetes_smooth", "mental_health_smooth",
+                         "low_edu_smooth", "social_iso_smooth")
+
+# Make new columns ending with '_prop'
+pha_map_smooth <- pha_map_smooth %>%
+  mutate(across(all_of(risk_factors_smooth),
+                ~ .x / 100,
+                .names = "{.col}_prop"))
+```
+
+## Individual PAF (smooth) - Levin's Formula
+
+```{r}
+
+# Define the RR list 
+rr_list <- c(
+  "smoking"             = 1.3,
+  "hbp"                 = 1.2,
+  "obesity"             = 1.3,
+  "physical_inactivity" = 1.2,
+  "alcohol"             = 1.2,
+  "diabetes"            = 1.7,
+  "mental_health"       = 2.2,
+  "low_edu"             = 1.6,
+  "social_iso"          = 1.6
+)
+
+# Loop through each risk factor 
+for (risk_factor in names(rr_list)) {
+  
+  rr <- rr_list[[risk_factor]]
+  
+  # Main proportion input column (already scaled to 0-1 decimal in data)
+  input_prop <- paste0(risk_factor, "_smooth_prop")
+  
+  # CI raw input columns (mapping the naming variations)
+  if (risk_factor == "smoking") {
+    input_lower <- "smoker_ci_lower"
+    input_upper <- "smoker_ci_upper"
+  } else if (risk_factor == "obesity") {
+    input_lower <- "obese_ci_lower"
+    input_upper <- "obese_ci_upper"
+  } else if (risk_factor == "physical_inactivity") {
+    input_lower <- "physical_ci_lower"
+    input_upper <- "physical_ci_upper"
+  } else {
+    input_lower <- paste0(risk_factor, "_ci_lower")
+    input_upper <- paste0(risk_factor, "_ci_upper")
+  }
+  
+  # Output PAF column names 
+  output_paf       <- paste0(risk_factor, "_smooth_paf")
+  output_paf_lower <- paste0(risk_factor, "_smooth_paf_lower")
+  output_paf_upper <- paste0(risk_factor, "_smooth_paf_upper")
+  
+  # --- CONDITIONAL CHECK FOR CI AVAILABILITY ---
+  if (input_lower %in% colnames(pha_map_smooth)) {
+    # For factors with CI: use the existing decimal prop, but divide raw CI by 100
+    pha_map_smooth <- pha_map_smooth %>%
+      mutate(
+        !!output_paf       := (.data[[input_prop]] * (rr - 1)) / ((.data[[input_prop]] * (rr - 1)) + 1),
+        !!output_paf_lower := ((.data[[input_lower]] / 100) * (rr - 1)) / (((.data[[input_lower]] / 100) * (rr - 1)) + 1),
+        !!output_paf_upper := ((.data[[input_upper]] / 100) * (rr - 1)) / (((.data[[input_upper]] / 100) * (rr - 1)) + 1)
+      )
+  } else {
+    # For factors without CI: calculate main PAF and assign NA to upper/lower bounds
+    pha_map_smooth <- pha_map_smooth %>%
+      mutate(
+        !!output_paf       := (.data[[input_prop]] * (rr - 1)) / ((.data[[input_prop]] * (rr - 1)) + 1),
+        !!output_paf_lower := NA_real_,
+        !!output_paf_upper := NA_real_
+      )
+  }
+}
+```
+
+### Individual PAF Check
+
+```{r paf_validation}
+
+# Generate the names of the newly created PAF columns
+paf_cols <- paste0(names(rr_list), "_smooth_paf")
+
+# Print Summary Statistics
+paf_summary <- summary(sf::st_drop_geometry(pha_map_smooth[paf_cols]))
+print("Summary Statistics for Individual PAFs:")
+print(paf_summary)
+
+# Validation for Logical Range [0, 1]
+outliers <- pha_map_smooth %>%
+  sf::st_drop_geometry() %>%
+  select(pha_code, all_of(paf_cols)) %>%
+  filter(if_any(all_of(paf_cols), ~ . < 0 | . > 1))
+
+if(nrow(outliers) > 0) {
+  warning("Found potential outliers or invalid PAF values outside the [0, 1] range!")
+  print(outliers)
+} else {
+  message("Success: All PAF values are within the logical range [0, 1].")
+}
+
+```
+
+### Indiv. PAF mean for every states/territories
+
+```{r}
+
+indv_paf_means <- pha_map_smooth %>%
+  as.data.frame() %>%
+  group_by(state) %>%
+  summarise(
+    across(
+      c(smoking_smooth_paf, hbp_smooth_paf, obesity_smooth_paf, 
+        physical_inactivity_smooth_paf, alcohol_smooth_paf, 
+        diabetes_smooth_paf, mental_health_smooth_paf, 
+        low_edu_smooth_paf, social_iso_smooth_paf),
+      ~ round(mean(. * 100, na.rm = TRUE), 2)),
+    .groups = "drop")
+
+print(indv_paf_means)
+```
+
+Save to excel
+
+```{r}
+
+write_xlsx(indv_paf_means, 
+           path = "Cluster Maps/Indiv PAF Avg.xlsx")
+```
+
+### Distribution of Individual PAF
+
+```{r paf_dist}
+# Distribution of Individual PAF
+paf_dist <- pha_map_smooth %>%
+  st_drop_geometry() %>%
+  select(all_of(paf_cols)) %>%
+  pivot_longer(cols = everything(), 
+               names_to = "Risk_Factor", 
+               values_to = "PAF_Value") %>%
+  drop_na(PAF_Value) %>%
+  ggplot(aes(x = PAF_Value, fill = Risk_Factor)) +
+  geom_density(alpha = 0.5) +
+  facet_wrap(~Risk_Factor, scales = "free") +
+  theme_minimal() +
+  theme(legend.position = "none",
+        strip.text = element_text(face = "bold")) +
+  labs(title = "Distribution of Individual PAFs across PHAs",
+       x = "PAF Value",
+       y = "Density")
+
+# Display the plot
+paf_dist
+
+```
+
+## Individul PAF per IRSD Quintiles
+
+```{r}
+paf_boxplot_dist <- pha_map_smooth %>%
+  st_drop_geometry() %>%
+  select(irsd_quintile_fct, all_of(paf_cols)) %>%
+  pivot_longer(
+    cols = all_of(paf_cols), 
+    names_to = "Risk_Factor", 
+    values_to = "PAF_Value"
+  ) %>%
+  drop_na(PAF_Value, irsd_quintile_fct) %>%
+  
+  # Convert to percentage and clean risk factor names
+  mutate(
+    PAF_Value_Pct = PAF_Value * 100,
+    Risk_Factor_Clean = stringr::str_remove(Risk_Factor, "_smooth_paf") %>% 
+                        stringr::str_replace_all("_", " ") %>% 
+                        stringr::str_to_title()
+  ) %>%
+  
+  # Setup ggplot using the cleaned variables and IRSD Quintile
+  ggplot(aes(x = irsd_quintile_fct, y = PAF_Value_Pct, fill = irsd_quintile_fct)) +
+  geom_boxplot(outlier.size = 1.2, outlier.alpha = 0.6, alpha = 0.8) +
+  facet_wrap(~ Risk_Factor_Clean, scales = "free_y") +
+  scale_fill_viridis_d(option = "plasma", name = "IRSD Quintile") +
+  theme_minimal() +
+  theme(
+    legend.position = "bottom",
+    strip.text = element_text(face = "bold"),
+    axis.text.x = element_text(angle = 45, hjust = 1) 
+  ) +
+  labs(
+    title = "Distribution of Individual PAFs across PHAs by Socioeconomic Status",
+    x = "Socioeconomic Status (IRSD Quintile)",
+    y = "Individual PAF (%)"
+  )
+
+# Display the plot
+paf_boxplot_dist
+```
+
+## Individual PAF per Remoteness Area
+
+```{r}
+paf_boxplot_remoteness <- pha_map_smooth %>%
+  st_drop_geometry() %>%
+  select(ra_name, all_of(paf_cols)) %>%
+  pivot_longer(
+    cols = all_of(paf_cols), 
+    names_to = "Risk_Factor", 
+    values_to = "PAF_Value"
+  ) %>%
+  drop_na(PAF_Value, ra_name) %>%
+  mutate(
+    PAF_Value_Pct = PAF_Value * 100,
+    Risk_Factor_Clean = stringr::str_remove(Risk_Factor, "_smooth_paf") %>% 
+                        stringr::str_replace_all("_", " ") %>% 
+                        stringr::str_to_title()
+  ) %>%
+  ggplot(aes(x = ra_name, y = PAF_Value_Pct, fill = ra_name)) +
+  geom_boxplot(outlier.size = 1.2, outlier.alpha = 0.6, alpha = 0.8) +
+  facet_wrap(~ Risk_Factor_Clean, scales = "free_y") +
+  
+  # 1. Recode the X-axis and Legend labels on the fly
+  scale_x_discrete(
+    labels = c(
+      "Major Cities of Australia" = "Major Cities",
+      "Inner Regional Australia"  = "Inner Regional",
+      "Outer Regional Australia"  = "Outer Regional",
+      "Remote Australia"          = "Remote")) +
+  
+  scale_fill_brewer(
+    palette = "Set2", 
+    name = "Remoteness Area",
+    labels = c(
+      "Major Cities of Australia" = "Major Cities",
+      "Inner Regional Australia"  = "Inner Regional",
+      "Outer Regional Australia"  = "Outer Regional",
+      "Remote Australia"          = "Remote")) +
+  
+  theme_minimal() +
+  theme(
+    legend.position = "bottom",
+    strip.text = element_text(face = "bold"),
+    axis.text.x = element_text(angle = 30, hjust = 1) 
+  ) +
+  labs(
+    title = "Distribution of Individual PAFs across PHAs by Remoteness",
+    x = "Remoteness Area (ASGS)",
+    y = "Individual PAF (%)"
+  )
+
+# Display the plot
+paf_boxplot_remoteness
+```
+
+## Highest Individual PAF in every PHAs
+
+```{r}
+
+# Variabel names
+risk_factors <- c("smoking_smooth_paf", "hbp_smooth_paf", "obesity_smooth_paf", 
+                  "physical_inactivity_smooth_paf", "alcohol_smooth_paf", 
+                  "diabetes_smooth_paf", "mental_health_smooth_paf", 
+                  "low_edu_smooth_paf", "social_iso_smooth_paf")
+
+# Add one column to show the highest risk factor PAFs in every PHA
+pha_map_smooth <- pha_map_smooth %>%
+  rowwise() %>%
+  mutate(
+    
+    # Take the highest PAF value (mutate into percentage, round to 3 decimal)
+    highest_indiv_PAF_val = round(max(c_across(all_of(risk_factors)), 
+                                      na.rm = TRUE) * 100, 3),
+    
+    # Take the variable names
+    highest_indiv_PAF = risk_factors[which.max(c_across(all_of(risk_factors)))]
+  ) %>%
+  ungroup() 
+
+# Clean the variable names
+pha_map_smooth <- pha_map_smooth %>%
+  mutate(
+    highest_indiv_PAF = case_when(
+      highest_indiv_PAF == "smoking_smooth_paf" ~ "Smoking",
+      highest_indiv_PAF == "hbp_smooth_paf" ~ "High Blood Pressure",
+      highest_indiv_PAF == "obesity_smooth_paf" ~ "Obesity",
+      highest_indiv_PAF == "physical_inactivity_smooth_paf" ~ "Physical Inactivity",
+      highest_indiv_PAF == "alcohol_smooth_paf" ~ "Alcohol Consumption",
+      highest_indiv_PAF == "diabetes_smooth_paf" ~ "Diabetes",
+      highest_indiv_PAF == "mental_health_smooth_paf" ~ "Mental Health",
+      highest_indiv_PAF == "low_edu_smooth_paf" ~ "Low Education",
+      highest_indiv_PAF == "social_iso_smooth_paf" ~ "Social Isolation",
+      TRUE ~ highest_indiv_PAF
+    )
+  )
+```
+
+### Map of Highest Individual PAF
+
+```{r}
+# Ensure the variable is set as a factor in the dataset
+pha_map_smooth$highest_indiv_PAF <- as.factor(pha_map_smooth$highest_indiv_PAF)
+
+tmap_mode("plot")  # static plot
+
+# Build the categorical map using a two-layer approach
+highest_paf_map <- tm_shape(pha_map_final) +
+  tm_polygons(fill = "grey95", 
+              col = "grey45", 
+              col_alpha = 0.4, 
+              lwd = 0.5) + 
+  
+  tm_shape(pha_map_smooth) + 
+  tm_polygons(fill = "highest_indiv_PAF",
+              col = "grey45",
+              col_alpha = 0.4,
+              lwd = 0.5,
+              # Custom colors
+              fill.scale = tm_scale_categorical(values = c("#fdc086", 
+                                                           "#ffff99",
+                                                           "#91cf60", 
+                                                           "#beaed4")), 
+              fill.legend = tm_legend(
+                title = "Dominant Dementia Risk Driver",
+                title.fontface = "bold",
+                text.size = 0.8)) +
+  
+  tm_title(
+    text = "Primary Modifiable Drivers of Dementia Risk by PHA",
+    size = 1.2,
+    fontface = "bold") +
+  
+  tm_layout(
+    title.outside = TRUE,            
+    title.outside.margin = 0.1,      
+    legend.outside = TRUE,
+    legend.outside.position = "right",
+    frame = FALSE) +
+  
+  tm_compass(type = "8star", position = c("right", "bottom"), size = 2) +
+  tm_scalebar(position = c("left", "bottom")) 
+
+# Render the map
+print(highest_paf_map)
+```
+
+```{r}
+table(pha_map_smooth$highest_indiv_PAF)
+```
+
+```{r}
+# Save the highest individual PAF map
+
+tmap_save(tm = highest_paf_map, 
+          filename = "Cluster Maps/Highest PAF Map.png", 
+          width = 2400, 
+          height = 1600, 
+          dpi = 300)
+```
+
+### State Map
+
+```{r}
+
+# Join the highest PAF variable to pha_map_final
+highest_paf <- pha_map_smooth %>%
+  st_drop_geometry() %>%
+  select(pha_code, highest_indiv_PAF_val, highest_indiv_PAF)
+
+pha_map_final <- pha_map_final %>%
+  select(-any_of(c("highest_indiv_PAF_val", "highest_indiv_PAF"))) %>% 
+  left_join(highest_paf, by = "pha_code") %>%
+  mutate(highest_indiv_PAF = as.factor(highest_indiv_PAF))
+
+tmap_mode("plot") # static plot
+
+# Build faceted map 
+highest_paf_facet_map <- tm_shape(pha_map_final) +
+  tm_polygons(fill = "highest_indiv_PAF",
+              col = "grey30",
+              col_alpha = 0.4,
+              lwd = 0.2,
+              fill.scale = tm_scale_categorical(values = c("#fc8d59", 
+                                                           "#ffff99",
+                                                           "#91cf60", 
+                                                           "#beaed4"),
+                                                value.na = "grey95",    
+                                                label.na = "Missing"),
+              fill.legend = tm_legend(
+                title = "Dominant Dementia Risk Driver",
+                title.fontface = "bold",
+                text.size = 0.8)) +
+  
+  tm_facets(by = "state", 
+            free.coords = TRUE, 
+            drop.units = TRUE, 
+            nrow = 2) +
+  
+  tm_title(
+    text = "Primary Modifiable Drivers of Dementia Risk by State/Territory in Australia",
+    size = 1.2,
+    fontface = "bold") +
+  
+  tm_layout(
+    title.outside = FALSE,            
+    title.outside.margin = 0.05,
+    legend.outside = TRUE,
+    legend.outside.position = "right",
+    panel.label.size = 1.0,
+    panel.label.fontface = "bold",
+    frame = TRUE,           
+    frame.lwd = 1,
+    panel.margins = 0.05)
+
+# Render the faceted map
+print(highest_paf_facet_map)
+```
+
+```{r}
+# Save the map
+tmap_save(tm = highest_paf_facet_map, 
+          filename = "Cluster Maps/Highest PAF Faceted Map.png", 
+          width = 2400, 
+          height = 1600, 
+          dpi = 300)
+```
+
+### Inset Maps
+
+```{r}
+source(here("Functions", "Spatial Mapping Function.R"))
+
+# ============================================================================
+# GLOBAL CONFIGURATION & PALETTES 
+# ============================================================================
+pha_map_final$highest_indiv_PAF <- as.factor(pha_map_final$highest_indiv_PAF)
+
+paf_palette <- scale_fill_manual(
+  values = c(
+    "Low Education"       = "#fc8d59", "Mental Health"       = "#ffff99", 
+    "Physical Inactivity" = "#91cf60", "Social Isolation"    = "#beaed4",
+    "High Blood Pressure" = "#fb9a99", "Obesity"             = "#8dd3c7",
+    "Smoking"             = "#bebada", "Alcohol Consumption" = "#80b1d3",
+    "Diabetes"            = "#fdb462"),
+  na.value = "grey95", # Background color for incomplete/missing areas
+  name = "Dominant Dementia\nRisk Driver")
+
+options(ggrepel.max.overlaps = Inf)
+
+# Reusable layer to inject custom borders and lock the aspect ratio globally
+sf_border_layer <- list(geom_sf(color = "grey30", 
+                                linewidth = 0.05, alpha = 0))
+
+# ============================================================================
+# BOUNDING BOXES
+# ============================================================================
+bboxes <- list(
+  darwin    = c(xmin = 130.8, xmax = 131.05, ymin = -12.6, ymax = -12.3),
+  perth     = c(xmin = 115.5, xmax = 116.2,  ymin = -32.5, ymax = -31.6),
+  adelaide  = c(xmin = 138.4, xmax = 138.8,  ymin = -35.2, ymax = -34.7),
+  brisbane  = c(xmin = 152.7, xmax = 153.5,  ymin = -27.7, ymax = -27.2),
+  sydney    = c(xmin = 150.5, xmax = 151.4,  ymin = -34.1, ymax = -33.5),
+  melbourne = c(xmin = 144.5, xmax = 145.5,  ymin = -38.3, ymax = -37.5),
+  act       = c(xmin = 148.9, xmax = 149.4,  ymin = -35.5, ymax = -35.1),
+  hobart    = c(xmin = 147.1, xmax = 147.5,  ymin = -43.0, ymax = -42.7)
+)
+
+# Function to generate insets cleanly without copying coord_sf lines
+make_inset <- function(bbox, title) {
+  plot_risk_factor_spatial(data              = pha_map_final,
+                           fill_var          = "highest_indiv_PAF", 
+                           fill_scale_custom = paf_palette,
+                           target_bbox       = bbox, 
+                           title_inset       = title,
+                           show_legend       = FALSE) +             
+    sf_border_layer +
+    coord_sf(xlim = bbox[c("xmin", "xmax")], 
+             ylim = bbox[c("ymin", "ymax")], 
+             expand = FALSE)
+}
+
+# ============================================================================
+# GENERATE INSET MAPS
+# ============================================================================
+p_inset_darwin    <- make_inset(bboxes$darwin, "Greater Darwin")
+p_inset_perth     <- make_inset(bboxes$perth, "Greater Perth")
+p_inset_adelaide  <- make_inset(bboxes$adelaide, "Greater Adelaide")
+p_inset_brisbane  <- make_inset(bboxes$brisbane, "Greater Brisbane")
+p_inset_sydney    <- make_inset(bboxes$sydney, "Greater Sydney")
+p_inset_melbourne <- make_inset(bboxes$melbourne, "Greater Melbourne")
+p_inset_act       <- make_inset(bboxes$act, "ACT Territory")
+p_inset_hobart    <- make_inset(bboxes$hobart, "Greater Hobart")
+
+# ============================================================================
+# MAIN MAP WITH RED INDICATOR BOXES & SPATIAL INDICATORS 
+# ============================================================================
+p_main_paf <- plot_risk_factor_spatial(pha_map_final, 
+                                       "highest_indiv_PAF", 
+                                       paf_palette, 
+                                       NULL, 
+                                       show_legend = TRUE) +
+  sf_border_layer +
+  
+  # Spatial indicators
+  annotation_north_arrow(
+    location = "tr", which_north = "true",
+    pad_x = unit(0.5, "in"), pad_y = unit(0.5, "in"),
+    style = north_arrow_fancy_orienteering
+  ) +
+  annotation_scale(
+    location = "br",
+    width_hint = 0.2,
+    unit_category = "metric"
+  ) +
+  
+  # Draw indicators using a loop over bboxes
+  lapply(bboxes, function(b) {
+    annotate("rect", xmin = b["xmin"], xmax = b["xmax"], 
+             ymin = b["ymin"], ymax = b["ymax"], 
+             fill = NA, color = "red", linewidth = 0.6)
+  }) +
+  
+  # Standardize layout, bold centered title, and clean legend parameters
+  theme(
+    plot.title      = element_text(size = 15, face = "bold", hjust = 0.5),
+    legend.position = "right",
+    legend.title    = element_text(size = 11, face = "bold"),
+    legend.text     = element_text(size = 11)
+  ) +
+  labs(
+    title = "Primary Modifiable Drivers of Dementia Risk\nby Population Health Area (PHA), Australia", 
+    fill  = "Dominant Driver"
+  ) + 
+  guides(fill = guide_legend(title.position = "top", title.hjust = 0.5))
+
+# ============================================================================
+# ASSEMBLY VIA COWPLOT
+# ============================================================================
+final_paf_canvas <- ggdraw() +
+  draw_plot(p_main_paf,         x = 0.16, y = 0.02, width = 0.66, height = 0.96) +
+  
+  # Left Flank
+  draw_plot(p_inset_darwin,     x = 0.01, y = 0.68, width = 0.14, height = 0.26) +
+  draw_plot(p_inset_perth,      x = 0.01, y = 0.38, width = 0.14, height = 0.26) +
+  draw_plot(p_inset_adelaide,   x = 0.01, y = 0.08, width = 0.14, height = 0.26) +
+  
+  # Right Flank
+  draw_plot(p_inset_brisbane,   x = 0.84, y = 0.76, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_sydney,     x = 0.84, y = 0.55, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_melbourne,  x = 0.84, y = 0.34, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_act,        x = 0.84, y = 0.15, width = 0.15, height = 0.17) + 
+  draw_plot(p_inset_hobart,     x = 0.84, y = 0.01, width = 0.15, height = 0.13)
+
+print(final_paf_canvas)
+```
+
+```{r}
+# Save the map
+ggsave(
+  filename = "Cluster Maps/Dementia_Drivers_Inset_Maps.png", 
+  plot     = final_paf_canvas, 
+  width    = 15, 
+  height   = 10, 
+  dpi      = 300, 
+  bg       = "white"
+)
+```
+
+## Combined PAF
+
+### Barnes & Yaffe
+
+```{r barnes_yaffe}
+
+# Calculate Combined PAF using the previously defined 'paf_cols' vector
+pha_map_smooth <- pha_map_smooth %>%
+  rowwise() %>%
+  mutate(
+    # Formula: 1 - prod(1 - c(paf_1, paf_2, ..., paf_k))
+    combined_paf_by_smooth = 1 - prod(1 - c_across(all_of(paf_cols)), 
+                                      na.rm = TRUE)
+  ) %>%
+  ungroup()
+```
+
+#### Barnes & Yaffe Combined PAF Check
+
+```{r by_check}
+
+combined_summary <- summary(sf::st_drop_geometry(pha_map_smooth["combined_paf_by_smooth"]))
+print("Summary Statistics for Combined PAF:")
+print(combined_summary)
+
+# Validation for Logical Range [0, 1]
+combined_outliers <- pha_map_smooth %>%
+  sf::st_drop_geometry() %>%
+  select(pha_code, combined_paf_by_smooth) %>%
+  filter(combined_paf_by_smooth < 0 | combined_paf_by_smooth > 1)
+
+if(nrow(combined_outliers) > 0) {
+  warning("Found potential outliers or invalid Combined PAF values outside the [0, 1] range!")
+  print(combined_outliers)
+} else {
+  message("Success: All Combined PAF values are within the logical range [0, 1].")
+}
+
+```
+
+### Welberry et al.
+
+```{r additive_approach}
+
+# Extract only the proportion data directly using the existing rr_list keys
+prop_matrix <- sf::st_drop_geometry(pha_map_smooth[paste0(names(rr_list), "_smooth_prop")])
+
+# Align the RR values vector to match the order of the columns exactly
+excess_risk <- rr_list - 1
+
+# Calculate the sum of p_j * (R_j - 1) across rows using matrix multiplication
+sum_excess_risk <- rowSums(t(t(prop_matrix) * excess_risk), na.rm = TRUE)
+
+# Apply the additive formula: Sum / (1 + Sum) and assign to the main dataset
+pha_map_smooth$combined_paf_add_smooth <- sum_excess_risk / (1 + sum_excess_risk)
+
+```
+
+```{r}
+# Compare the result
+# Check the distribution
+cat("Barnes and Yaffe:\n")
+summary(pha_map_smooth$combined_paf_by_smooth)
+
+cat("Welberry, et al:\n")
+summary(pha_map_smooth$combined_paf_add_smooth)
+
+```
+
+### Combined PAF Percentage (%)
+
+```{r}
+pha_map_smooth <- pha_map_smooth %>%
+  mutate(cpaf_by_pct = combined_paf_by_smooth * 100,
+         cpaf_add_pct = combined_paf_add_smooth * 100)
+
+```
+
+```{r}
+cat("Summary of Additive Combined PAF (Welberry, et al):\n")
+pha_map_smooth %>%
+  st_drop_geometry() %>%
+  summarise(
+    Mean   = round(mean(cpaf_add_pct, na.rm = TRUE),2),
+    SD     = round(sd(cpaf_add_pct, na.rm = TRUE),2),
+    Min    = round(min(cpaf_add_pct, na.rm = TRUE), 2),
+    Median = round(median(cpaf_add_pct, na.rm = TRUE),2),
+    Max    = round(max(cpaf_add_pct, na.rm = TRUE),2)
+  )
+```
+
+### Comparison: Multiplicative vs Additive PAF
+
+```{r multi_vs_add}
+
+# Prepare data for plotting (Reshape from wide to long format)
+multi_vs_add <- pha_map_smooth %>%
+  st_drop_geometry() %>%
+  select(combined_paf_by_smooth, combined_paf_add_smooth) %>%
+  
+  # Rename columns for clear labeling in the plot legend
+  rename('Barnes & Yaffe' = combined_paf_by_smooth,
+         'Welberry et al. (Additive)' = combined_paf_add_smooth) %>%
+  pivot_longer(cols = everything(), 
+               names_to = "Method", 
+               values_to = "PAF_Value") %>%
+  drop_na(PAF_Value)
+
+# Plot Density Distribution
+ggplot(multi_vs_add, aes(x = PAF_Value, fill = Method)) +
+  geom_density(alpha = 0.5) + 
+  scale_fill_manual(values = c("Barnes & Yaffe" = "lightblue", 
+                                "Welberry et al. (Additive)" = "orange")) +
+  labs(title = "Comparison of Combined PAF Distributions",
+       subtitle = "Multiplicative (Barnes & Yaffe) vs. Additive (Welberry et al.) Approach",
+       x = "Combined PAF Value (Decimal)",
+       y = "Density",
+       fill = "Calculation Method") +
+  theme_minimal() +
+  theme(legend.position = "bottom",
+        plot.title = element_text(face = "bold"))
+
+# Boxplot to visualize medians, quartiles, and outliers
+ggplot(multi_vs_add, 
+       aes(x = Method, y = PAF_Value, fill = Method)) +
+  geom_boxplot(alpha = 0.7) +
+  scale_fill_manual(values = c("Barnes & Yaffe" = "lightblue", 
+                                "Welberry et al. (Additive)" = "orange")) +
+  labs(title = "Distribution Range of Combined PAF",
+       subtitle = "Smooth ASR",
+       y = "Combined PAF Value",
+       x = "") +
+  theme_minimal() +
+  guides(fill = "none")
+
+```
+
+# EDA of Combined PAF
+
+## Join dataset
+
+For mapping, pha_map_smooth back is joined to pha_map_final dataset to keep the incomplete PHAs for visualisation purpose.
+
+```{r merge_paf_to_final}
+
+# Extract all calculated smooth and PAF columns
+calculated_columns <- pha_map_smooth %>%
+  # Drop the geometry to prevent spatial conflicts
+  sf::st_drop_geometry() %>% 
+  dplyr::select(
+    pha_code, 
+    contains("smooth"), 
+    contains("paf"))
+
+# Join the calculated metrics back to the original dataset using left_join
+# This retains the 32 missing areas in pha_map_final, automatically assigning them NA values for mapping
+pha_map_final <- pha_map_final %>%
+  dplyr::left_join(calculated_columns, by = "pha_code")
+
+```
+
+## Distribution of Combined PAF (Additive)
+
+```{r}
+
+# ============================================================================
+# GLOBAL CONFIGURATION & PALETTES (WITH MEDIAN MIDPOINT)
+# ============================================================================
+
+# Extract the pretition statistics of combined PAF
+paf_stats  <- summary(pha_map_final$cpaf_add_pct, na.rm = TRUE)
+paf_min    <- as.numeric(paf_stats["Min."])    
+paf_median <- as.numeric(paf_stats["Median"])  
+paf_max    <- as.numeric(paf_stats["Max."])    
+
+paf_limits <- c(paf_min, paf_max)
+
+# Use a reverse RdYlBu RColorBrewer (-1)
+paf_colors <- RColorBrewer::brewer.pal(11, "RdYlBu")
+paf_colors_rev <- rev(paf_colors)
+
+# Create a custom scale using median as the midpoint 
+combined_paf_palette <- scale_fill_gradientn(
+  colors   = paf_colors_rev, 
+  na.value = "grey95",
+  limits   = paf_limits,
+  values   = rescale(c(paf_limits[1], paf_median, paf_limits[2])),
+  oob      = squish,
+  name     = "Combined PAF (%)"
+)
+
+options(ggrepel.max.overlaps = Inf)
+
+# Reusable layer to inject custom borders globally
+sf_border_layer <- list(
+  geom_sf(color = "grey30", linewidth = 0.05, alpha = 0))
+
+# ============================================================================
+# BOUNDING BOXES (Identical grid layout coordinates)
+# ============================================================================
+bboxes <- list(
+  darwin    = c(xmin = 130.8, xmax = 131.05, ymin = -12.6, ymax = -12.3),
+  perth     = c(xmin = 115.5, xmax = 116.2,  ymin = -32.5, ymax = -31.6),
+  adelaide  = c(xmin = 138.4, xmax = 138.8,  ymin = -35.2, ymax = -34.7),
+  brisbane  = c(xmin = 152.7, xmax = 153.5,  ymin = -27.7, ymax = -27.2),
+  sydney    = c(xmin = 150.5, xmax = 151.4,  ymin = -34.1, ymax = -33.5),
+  melbourne = c(xmin = 144.5, xmax = 145.5,  ymin = -38.3, ymax = -37.5),
+  act       = c(xmin = 148.9, xmax = 149.4,  ymin = -35.5, ymax = -35.1),
+  hobart    = c(xmin = 147.1, xmax = 147.5,  ymin = -43.0, ymax = -42.7)
+)
+
+# ============================================================================
+# GENERATE INSET MAPS USING CUSTOM ENGINE (FIXED CLIPPING)
+# ============================================================================
+make_combined_inset <- function(bbox, title) {
+  plot_risk_factor_spatial(
+    data = pha_map_final, 
+    fill_var = "cpaf_add_pct", 
+    fill_scale_custom = combined_paf_palette, 
+    target_bbox = bbox, 
+    title_inset = title, 
+    show_legend = FALSE) +
+    
+  sf_border_layer +
+  coord_sf(xlim = bbox[c("xmin", "xmax")], 
+           ylim = bbox[c("ymin", "ymax")], 
+           expand = FALSE)}
+
+p_inset_darwin    <- make_combined_inset(bboxes$darwin, "Greater Darwin")
+p_inset_perth     <- make_combined_inset(bboxes$perth, "Greater Perth")
+p_inset_adelaide  <- make_combined_inset(bboxes$adelaide, "Greater Adelaide")
+p_inset_brisbane  <- make_combined_inset(bboxes$brisbane, "Greater Brisbane")
+p_inset_sydney    <- make_combined_inset(bboxes$sydney, "Greater Sydney")
+p_inset_melbourne <- make_combined_inset(bboxes$melbourne, "Greater Melbourne")
+p_inset_act       <- make_combined_inset(bboxes$act, "ACT Territory")
+p_inset_hobart    <- make_combined_inset(bboxes$hobart, "Greater Hobart")
+
+# ============================================================================
+# MAIN MAP GENERATION (WITH SPATIAL ANNOTATION OVERLAYS)
+# ============================================================================
+p_main_combined <- plot_risk_factor_spatial(
+  data = pha_map_final, 
+  fill_var = "cpaf_add_pct", 
+  fill_scale_custom = combined_paf_palette, 
+  target_bbox = NULL, 
+  show_legend = TRUE) +
+  
+  sf_border_layer +
+  
+  annotation_north_arrow(
+    location = "tr", which_north = "true",
+    pad_x = unit(0.5, "in"), pad_y = unit(0.5, "in"),
+    style = north_arrow_fancy_orienteering) +
+  annotation_scale(
+    location = "br", 
+    width_hint = 0.2, 
+    unit_category = "metric")
+
+for (city_name in names(bboxes)) {
+  b <- bboxes[[city_name]]
+  p_main_combined <- p_main_combined + 
+    annotate("rect", xmin = b["xmin"], xmax = b["xmax"], 
+             ymin = b["ymin"], ymax = b["ymax"], 
+             fill = NA, color = "red", linewidth = 0.6)}
+
+p_main_combined <- p_main_combined +
+  theme(
+    legend.position = "right",
+    legend.title    = element_text(size = 11, face = "bold"),
+    legend.text     = element_text(size = 11),
+    plot.title      = element_text(size = 15, 
+                                   face = "bold", hjust = 0.5, vjust = 1)) +
+  labs(title = "Spatial Distribution of Preventable Dementia Burden\nCombined Modifiable Risk Factors PAF")
+
+# ============================================================================
+# ASSEMBLY VIA COWPLOT
+# ============================================================================
+
+final_combined_canvas <- ggdraw() +
+  draw_plot(p_main_combined,   x = 0.16, y = 0.02, width = 0.66, height = 0.96) +
+
+  # Left Flank
+  draw_plot(p_inset_darwin,     x = 0.01, y = 0.68, width = 0.14, height = 0.26) +
+  draw_plot(p_inset_perth,      x = 0.01, y = 0.38, width = 0.14, height = 0.26) +
+  draw_plot(p_inset_adelaide,   x = 0.01, y = 0.08, width = 0.14, height = 0.26) +
+
+  # Right Flank
+  draw_plot(p_inset_brisbane,   x = 0.84, y = 0.76, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_sydney,     x = 0.84, y = 0.55, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_melbourne,  x = 0.84, y = 0.34, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_act,        x = 0.84, y = 0.15, width = 0.15, height = 0.17) + 
+  draw_plot(p_inset_hobart,     x = 0.84, y = 0.01, width = 0.15, height = 0.13)
+
+print(final_combined_canvas)
+```
+
+Save the map
+
+```{r}
+# Save the map
+ggsave(
+  filename = "Combined PAF Maps/Distribution of Combined PAF.png", 
+  plot     = final_combined_canvas, 
+  width    = 15, 
+  height   = 10, 
+  dpi      = 300, 
+  bg       = "white")
+```
+
+### PHAs Ranking by Combined PAF Additive
+
+```{r top_10_combined_paf}
+
+# Upload function
+source(here("Functions", "Ranking Function.R"))
+
+### Top 10 PHAs with the Highest Combined Dementia PAF (Additive)
+
+top_paf <- pha_map_smooth %>%
+  risk_factors_rank(
+    type = "top",
+    rate_var = "cpaf_add_pct",
+    n_rows = 10)
+
+# Table
+risk_factors_rank_table(
+  table_data = top_paf,
+  caption_text = "**Top 10 PHAs by Highest Combined PAF (Additive Approach)**",
+  metric_label = "Combined PAF (%)")
+
+```
+
+```{r bottom_10_combined_paf}
+
+### Bottom 10 PHAs with the Lowest Combined Dementia PAF (Additive)
+
+bottom_paf_data <- pha_map_smooth %>%
+  risk_factors_rank(
+    type = "bottom",
+    rate_var = "cpaf_add_pct",
+    n_rows = 10)
+
+# Table
+risk_factors_rank_table(
+  table_data = bottom_paf_data,
+  caption_text = "**Bottom 10 PHAs by Lowest Combined PAF (Additive Approach)**",
+  metric_label = "Combined PAF (%)")
+
+```
+
+### Map Top 10 Combined PAF in Australia
+
+```{r}
+
+# Map Top 10 Combined PAF
+fill_scale_paf <- scale_fill_distiller(
+  palette = "RdYlBu",
+  direction = -1, 
+  na.value = "#D3D3D3"
+)
+
+options(ggrepel.max.overlaps = Inf)
+
+# --- PREPARE SPATIAL DATA & CENTROID LABELS ---
+top_10_paf_spatial <- pha_map_final %>%
+  filter(pha_code %in% top_paf$pha_code)
+
+top_10_paf_labeled <- top_10_paf_spatial %>%
+  mutate(centroid = st_centroid(geometry),
+         long = st_coordinates(centroid)[,1],
+         lat = st_coordinates(centroid)[,2])
+
+# Filtering specific labels intended exclusively for the main map
+main_map_labels_only <- top_10_paf_labeled %>%
+  filter(pha_name %in% c("Tamworth - West", 
+                         "Brassall/ Leichhardt - One Mile", 
+                         "West Coast (Tas.)/ Wilderness - West",
+                         "Bridgewater - Gagebrook"))
+
+# --- UPDATE BOUNDING BOXES FOR PAF TOP 10 CLUSTERS ---
+bbox_nsw_hunter <- c(xmin = 151.3, xmax = 152.0,  
+                     ymin = -33.2, ymax = -32.6)  # Kurri Kurri / Raymond Terrace
+bbox_sa_north   <- c(xmin = 138.6, xmax = 138.8,  
+                     ymin = -34.8, ymax = -34.62) # Elizabeth / Davoren Park
+bbox_tas_north  <- c(xmin = 145.5, xmax = 146.2,  
+                     ymin = -41.2, ymax = -40.9)  # Acton / Burnie
+
+# --- GENERATE INSET MAPS ---
+p_nsw_paf_smooth <- plot_risk_factor_spatial(data = pha_map_final, 
+                                      fill_var = "cpaf_add_pct", 
+                                      fill_scale_custom = fill_scale_paf, 
+                                      target_bbox = bbox_nsw_hunter, 
+                                      title_inset = "Hunter Region, NSW (Kurri Kurri)",
+                                      highlight_codes = top_paf$pha_code,
+                                      label_data = top_10_paf_labeled, 
+                                      show_legend = FALSE)
+
+p_sa_paf_smooth  <- plot_risk_factor_spatial(data = pha_map_final, 
+                                      fill_var = "cpaf_add_pct", 
+                                      fill_scale_custom = fill_scale_paf, 
+                                      target_bbox = bbox_sa_north, 
+                                      title_inset = "Adelaide North, SA (Elizabeth)", 
+                                      highlight_codes = top_paf$pha_code, 
+                                      label_data = top_10_paf_labeled, 
+                                      show_legend = FALSE)
+
+p_tas_paf_smooth <- plot_risk_factor_spatial(data = pha_map_final, 
+                                      fill_var = "cpaf_add_pct", 
+                                      fill_scale_custom = fill_scale_paf, 
+                                      target_bbox = bbox_tas_north, 
+                                      title_inset = "North-West Tasmania (Acton)", 
+                                      highlight_codes = top_paf$pha_code, 
+                                      label_data = top_10_paf_labeled, 
+                                      show_legend = FALSE)
+
+# --- GENERATE MAIN MAP  ---
+p_main_paf_smooth <- plot_risk_factor_spatial(data = pha_map_final, 
+                                       fill_var = "cpaf_add_pct", 
+                                       fill_scale_custom = fill_scale_paf, 
+                                       highlight_codes = top_paf$pha_code, 
+                                       show_legend = TRUE) + 
+  annotate("rect", xmin = bbox_sa_north["xmin"], 
+           xmax = bbox_sa_north["xmax"],
+           ymin = bbox_sa_north["ymin"], 
+           ymax = bbox_sa_north["ymax"],
+           fill = NA, color = "red", linewidth = 0.8) +
+  annotate("rect", xmin = bbox_nsw_hunter["xmin"], 
+           xmax = bbox_nsw_hunter["xmax"],
+           ymin = bbox_nsw_hunter["ymin"], 
+           ymax = bbox_nsw_hunter["ymax"],
+           fill = NA, color = "red", linewidth = 0.8) +
+  annotate("rect", xmin = bbox_tas_north["xmin"], 
+           xmax = bbox_tas_north["xmax"],
+           ymin = bbox_tas_north["ymin"], 
+           ymax = bbox_tas_north["ymax"],
+           fill = NA, color = "red", linewidth = 0.8) +
+  
+  # Text labeling configuration for multi-line rendering
+  ggrepel::geom_text_repel(
+    data = main_map_labels_only,
+    # Dynamically wrap long text lines around 18 characters
+    aes(x = long, y = lat, label = stringr::str_wrap(pha_name, width = 18)),
+    size = 3.2,               
+    lineheight = 0.85, # Tighter vertical row spacing for stacked names
+    fontface = "bold",
+    color = "black",
+    box.padding = 0.8,        
+    point.padding = 0.3,
+    min.segment.length = 0,   
+    segment.color = "black",
+    segment.linewidth = 0.4,
+    force = 15            
+  ) +
+  
+  theme(
+    legend.position = "right",
+    legend.title = element_text(size = 14, face = "bold"),
+    legend.text = element_text(size = 8)
+  ) +
+  labs(
+    title = "Spatial Distribution of Preventable Dementia Burden",
+    subtitle = "Top 10 PHAs by Combined Modifiable Risk Factors PAF (Additive Approach)",
+    fill = "Combined PAF (%)"
+  )
+
+# --- ASSEMBLY VIA COWPLOT ---
+top10_paf_smooth <- ggdraw() +
+  draw_plot(p_main_paf_smooth, x = 0.20, y = 0.28, width = 0.60, height = 0.70) +
+  draw_plot(p_sa_paf_smooth,   x = 0.02, y = 0.02, width = 0.22, height = 0.35) +
+  draw_plot(p_nsw_paf_smooth,  x = 0.73, y = 0.02, width = 0.22, height = 0.35) +
+  draw_plot(p_tas_paf_smooth,  x = 0.38, y = 0.02, width = 0.24, height = 0.28)
+
+print(top10_paf_smooth)
+
+options(ggrepel.max.overlaps = 10)
+
+```
+
+### Map Bottom 10
+
+```{r}
+# Map Bottom 10 Combined PAF
+fill_scale_paf_bottom <- scale_fill_distiller(
+  palette = "RdYlBu",
+  direction = -1, 
+  na.value = "#D3D3D3"
+)
+
+options(ggrepel.max.overlaps = Inf)
+
+# --- PREPARE SPATIAL DATA & RANKING ---
+bottom_paf_data <- pha_map_smooth %>%
+  risk_factors_rank(
+    type = "bottom",
+    rate_var = "cpaf_add_pct",
+    n_rows = 10
+  )
+
+bottom_10_paf_spatial <- pha_map_final %>%
+  filter(pha_code %in% bottom_paf_data$pha_code)
+
+bottom_10_paf_labeled <- bottom_10_paf_spatial %>%
+  mutate(centroid = st_centroid(geometry),
+         long = st_coordinates(centroid)[,1],
+         lat = st_coordinates(centroid)[,2])
+
+main_map_labels_only <- bottom_10_paf_labeled %>% filter(FALSE) 
+
+# --- DEFINE EXPANDED BOUNDING BOXES ---
+# OPTIMIZATION: Widened coordinates for Sydney to prevent ggrepel text overlap
+bbox_sydney <- c(xmin = 150.85, xmax = 151.35, 
+                 ymin = -34.05, ymax = -33.55)
+
+# Bounding Box for Greater Melbourne Cluster
+bbox_melbourne <- c(xmin = 144.95, xmax = 145.20, 
+                    ymin = -37.90, ymax = -37.70)
+
+# --- GENERATE METROPOLITAN INSET MAPS ---
+p_syd_paf <- plot_risk_factor_spatial(data = pha_map_final, 
+                                      fill_var = "cpaf_add_pct", 
+                                      fill_scale_custom = fill_scale_paf_bottom, 
+                                      target_bbox = bbox_sydney, 
+                                      title_inset = "Sydney Metropolitan, NSW",
+                                      highlight_codes = bottom_paf_data$pha_code,
+                                      label_data = bottom_10_paf_labeled, 
+                                      show_legend = FALSE)
+
+p_melb_paf <- plot_risk_factor_spatial(data = pha_map_final, 
+                                       fill_var = "cpaf_add_pct", 
+                                       fill_scale_custom = fill_scale_paf_bottom, 
+                                       target_bbox = bbox_melbourne, 
+                                       title_inset = "Melbourne (Balwyn), VIC", 
+                                       highlight_codes = bottom_paf_data$pha_code, 
+                                       label_data = bottom_10_paf_labeled, 
+                                       show_legend = FALSE)
+
+# --- GENERATE MAIN MAP ---
+paf_bottom_smooth <- plot_risk_factor_spatial(data = pha_map_final, 
+                                               fill_var = "cpaf_add_pct", 
+                                               fill_scale_custom = fill_scale_paf_bottom, 
+                                               highlight_codes = bottom_paf_data$pha_code, 
+                                               show_legend = TRUE) + 
+  annotate("rect", xmin = bbox_sydney["xmin"], 
+           xmax = bbox_sydney["xmax"],
+           ymin = bbox_sydney["ymin"], 
+           ymax = bbox_sydney["ymax"],
+           fill = NA, color = "red", linewidth = 0.8) +
+  annotate("rect", xmin = bbox_melbourne["xmin"], 
+           xmax = bbox_melbourne["xmax"],
+           ymin = bbox_melbourne["ymin"], 
+           ymax = bbox_melbourne["ymax"],
+           fill = NA, color = "red", linewidth = 0.8) +
+  
+  theme(
+    # OPTIMIZATION: Shift legend to the left to free up space on the right side
+    legend.position = "left",
+    legend.title = element_text(size = 14, face = "bold"),
+    legend.text = element_text(size = 8)
+  ) +
+  labs(
+    title = "Spatial Distribution of Preventable Dementia Burden",
+    subtitle = "Bottom 10 PHAs by Lowest Combined Modifiable Risk Factors (Additive PAF)",
+    fill = "Combined PAF (%)"
+  )
+
+# --- ASSEMBLY VIA COWPLOT (Right Stacked Panel Layout) ---
+bottom10_paf_smooth <- ggdraw() +
+  # Main Map shifted left to provide a clear column on the right for insets
+  draw_plot(paf_bottom_smooth, 
+            x = 0.02, y = 0.05, width = 0.68, height = 0.90) +
+  
+  # Inset NSW (Top Right - enlarged to clearly render the 9 clustered labels)
+  draw_plot(p_syd_paf,          
+            x = 0.68, y = 0.40, width = 0.30, height = 0.44) +
+  
+  # Inset Melbourne (Bottom Right)
+  draw_plot(p_melb_paf,         
+            x = 0.68, y = 0.05, width = 0.30, height = 0.34)
+
+print(bottom10_paf_smooth)
+
+options(ggrepel.max.overlaps = 10)
+
+```
+
+### Save Maps
+
+```{r}
+
+# Upload the function
+source(here("Functions/Export Map Function.R"))
+
+# Top 10 Combined PAF
+save_risk_factor_map(
+  main_plot     = p_main_paf_smooth,           
+  inset_plot    = NULL,                  
+  combined_plot = top10_paf_smooth,  
+  state_name    = "AUS",                
+  type          = "Top 10",             
+  var_name      = "cpaf_add",   
+  base_folder   = "Combined PAF Maps/Smooth Top 10"
+)
+
+# Bottom 10 Combined PAF
+save_risk_factor_map(
+  main_plot     = paf_bottom_smooth,
+  inset_plot    = NULL,
+  combined_plot = bottom10_paf_smooth,
+  state_name    = "AUS",
+  type          = "Bottom 10",           
+  var_name      = "cpaf_add",
+  base_folder   = "Combined PAF Maps/Smooth Bottom 10"
+)
+```
+
+## Combined PAF vs Dementia ASR
+
+```{r paf_dementia}
+
+paf_vs_dementia_plot <- ggplot(pha_map_smooth, 
+                               aes(x = cpaf_add_pct, 
+                                   y = dementia_asr)) +
+  geom_point(alpha = 0.5, 
+             color = "steelblue", size = 2) +
+  geom_smooth(method = "lm", 
+              color = "darkred", fill = "lightcoral", se = TRUE) +
+  stat_cor(method = "pearson", 
+           label.x = min(pha_map_smooth$cpaf_add_pct, na.rm = TRUE), 
+           label.y = max(pha_map_smooth$dementia_asr, na.rm = TRUE)) +
+  theme_minimal() +
+  labs(
+    title = "Relationship between Combined PAF and Dementia Prevalence",
+    subtitle = "Analysis at Population Health Area (PHA) Level",
+    x = "Combined PAF (%)",
+    y = "Dementia ASR per 100",
+    caption = "Source: ABS 2021 Census & PHIDU Data"
+  ) +
+  theme(
+    plot.title = element_text(face = "bold", size = 14),
+    axis.title = element_text(face = "bold")
+  )
+
+print(paf_vs_dementia_plot)
+
+```
+
+```{r}
+
+# EXPORTING THE PLOT FILE FOR THE FINAL REPORT
+# Save plot object
+ggsave( filename = here("Analysis Plots", "paf_vs_dementia_plot.png"),
+        plot = paf_vs_dementia_plot,
+        dpi = 300, 
+        width = 10,   
+        height = 6.5,   
+        units = "in",  
+        bg = "white")
+```
+
+**Outliers:**
+
+```{r}
+pha_map_smooth %>% 
+  filter(dementia_asr > 2) %>% 
+  st_drop_geometry() %>%
+  select(pha_code, pha_name, dementia_asr, cpaf_add_pct, state)
+
+```
+
+```{r}
+pha_map_smooth %>% 
+  filter(dementia_asr == 0) %>% 
+  st_drop_geometry() %>%
+  select(pha_code, pha_name, dementia_asr, cpaf_add_pct, state)
+
+```
+
+```{r}
+
+# Dataset specifically for outlier's label
+plot_outliers <- pha_map_smooth %>% 
+  filter(dementia_asr > 2 | dementia_asr == 0)
+
+paf_vs_dementia <- ggplot(pha_map_smooth, 
+                          aes(x = cpaf_add_pct, 
+                              y = dementia_asr)) +
+  geom_point(alpha = 0.5, color = "steelblue", size = 2) +
+  
+  # Red color for the outliers
+  geom_point(data = plot_outliers, aes(x = cpaf_add_pct, 
+                                       y = dementia_asr), 
+             color = "firebrick", size = 2.5) +
+  
+  geom_smooth(method = "lm", color = "darkred", 
+              fill = "lightcoral", se = TRUE) +
+  
+  # Show the PHA name of the outliers
+  geom_text_repel(data = plot_outliers, 
+                  aes(label = pha_name), 
+                  size = 3, fontface = "bold", 
+                  max.overlaps = Inf) +
+  stat_cor(method = "pearson", 
+           label.x = min(pha_map_smooth$cpaf_add_pct, na.rm = TRUE), 
+           label.y = max(pha_map_smooth$dementia_asr, na.rm = TRUE)) +
+  theme_minimal() +
+  labs(
+    title = "Relationship between Combined PAF and Dementia Prevalence",
+    subtitle = "Analysis at Population Health Area (PHA) Level (Red dots indicate extreme outliers)",
+    x = "Combined PAF (%)",
+    y = "Dementia ASR per 100",
+    caption = "Source: ABS 2021 Census & PHIDU Data"
+  ) +
+  theme(
+    plot.title = element_text(face = "bold", size = 14),
+    axis.title = element_text(face = "bold")
+  )
+
+print(paf_vs_dementia)
+
+```
+
+```{r}
+
+# Identify Top 10 Most Urgent PHAs (Highest Combined PAF & Prevalence)
+# Calculate a combined priority score based on the sum of both Z-scores
+top_10_urgent <- pha_map_smooth %>%
+  mutate(
+    z_paf = scale(cpaf_add_pct),
+    z_dem = scale(dementia_asr),
+    combined_priority = z_paf + z_dem # Higher values shift toward the top-right quadrant
+  ) %>%
+  top_n(10, combined_priority)
+
+# 2. Generate the Labeled Scatter Plot
+paf_vs_dementia_label <- ggplot(pha_map_smooth, 
+                                aes(x = cpaf_add_pct, 
+                                    y = dementia_asr)) +
+  geom_point(alpha = 0.4, 
+             color = "steelblue", 
+             size = 2) +
+  
+  # Highlight the top 10 most urgent areas with a distinct color (dark orange)
+  geom_point(data = top_10_urgent, 
+             aes(x = cpaf_add_pct, 
+                 y = dementia_asr), 
+             color = "darkorange", 
+             size = 3, 
+             fontface = "bold") +
+  
+  # Add non-overlapping text labels for the selected PHAs
+  geom_text_repel(data = top_10_urgent, 
+                  aes(label = pha_name),
+                  size = 3.5,
+                  fontface = "bold",
+                  box.padding = 0.5, 
+                  point.padding = 0.3,
+                  segment.color = "grey50") +
+  
+  geom_smooth(method = "lm", 
+              color = "darkred", 
+              fill = "lightcoral", 
+              se = TRUE) +
+  stat_cor(method = "pearson", 
+           label.x = min(pha_map_smooth$cpaf_add_pct, na.rm = TRUE), 
+           label.y = max(pha_map_smooth$dementia_asr, na.rm = TRUE)) +
+  theme_minimal() +
+  labs(
+    title = "Relationship between Combined PAF (Additive) and Dementia Prevalence",
+    subtitle = "Highlighting Top 10 Urgent PHAs (High Risk & High Prevalence)",
+    x = "Combined PAF (%)",
+    y = "Dementia ASR per 100",
+    caption = "Source: ABS 2021 Census & PHIDU Data"
+  ) +
+  theme(
+    plot.title = element_text(face = "bold", size = 14),
+    axis.title = element_text(face = "bold")
+  )
+
+print(paf_vs_dementia_label)
+
+```
+
+## Combined PAF vs IRSD Quintiles
+
+```{r}
+# Store the plot into object: com_paf_quintile
+com_paf_quintile <- ggplot(subset(pha_map_smooth, 
+                                  !is.na(irsd_quintile_fct)), 
+                           aes(x = irsd_quintile_fct, 
+                               y = cpaf_add_pct, 
+                               fill = irsd_quintile_fct)) +
+  geom_boxplot(outlier.shape = NA, alpha = 0.6) +
+  geom_jitter(width = 0.2, alpha = 0.25, 
+              size = 1, color = "grey30") + 
+  scale_fill_brewer(palette = "RdYlBu") +
+  
+  theme_minimal() +
+  labs(
+    title = "Preventable Dementia Risk by IRSD Quintile",
+    subtitle = "1 = Most Disadvantaged, 5 = Least Disadvantaged",
+    x = "IRSD Quintile",
+    y = "Combined PAF (%)"
+  ) +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(face = "bold", size = 13),
+    axis.title = element_text(face = "bold"),
+    panel.grid.minor = element_blank() 
+  )
+
+# Display the plot
+print(com_paf_quintile)
+
+```
+
+```{r}
+
+# EXPORTING THE PLOT FILE FOR THE FINAL REPORT
+# Save plot object
+ggsave( filename = here("Analysis Plots", "paf_vs_quintile.png"),
+        plot = com_paf_quintile,
+        dpi = 300, 
+        width = 10,   
+        height = 6.5,   
+        units = "in",  
+        bg = "white")
+```
+
+## Combined PAF vs PHA Decile
+
+```{r com_paf_decile}
+
+# Store the plot into object: com_paf_decile
+com_paf_decile <- ggplot(subset(pha_map_smooth, 
+                                !is.na(pha_decile_fct)), 
+                         aes(x = pha_decile_fct, 
+                             y = cpaf_add_pct, 
+                             fill = pha_decile_fct)) + 
+  geom_boxplot(outlier.shape = NA, alpha = 0.7) + 
+  geom_jitter(width = 0.1, alpha = 0.3, size = 1) + 
+  scale_fill_brewer(palette = "RdYlBu") +
+  theme_minimal() +
+  theme(legend.position = "none") + 
+  labs(title = "Preventable Dementia Risk by IRSD Decile",
+       subtitle = "1 = Most Disadvantaged, 10 = Least Disadvantaged",
+       x = "IRSD Decile",
+       y = "Combined PAF (%)")
+
+# Display the plot
+com_paf_decile
+
+```
+
+```{r}
+
+# EXPORTING THE PLOT FILE FOR THE FINAL REPORT
+# Save plot object
+ggsave( filename = here("Analysis Plots","paf_vs_decile.png"),
+        plot = com_paf_decile,
+        dpi = 300, 
+        width = 10,   
+        height = 6.5,   
+        units = "in",  
+        bg = "white")
+```
+
+## Combined PAF vs Remoteness Area
+
+```{r com_paf_ra}
+
+# Store the plot into object: com_paf_ra
+com_paf_ra <- ggplot(subset(pha_map_smooth, !is.na(ra_name)), 
+                         aes(x = ra_name, 
+                             y = cpaf_add_pct, 
+                             fill = ra_name)) + 
+  geom_boxplot(outlier.shape = NA, alpha = 0.7) + 
+  geom_jitter(width = 0.1, alpha = 0.3, size = 1) + 
+  scale_fill_brewer(palette = "RdYlBu") +
+  theme_minimal() +
+  theme(legend.position = "none") + 
+  labs(title = "Preventable Dementia Risk by Remoteness",
+       x = "Remoteness Area",
+       y = "Combined PAF (%)")
+
+# Display the plot
+com_paf_ra
+
+```
+
+```{r}
+# EXPORTING THE PLOT FILE FOR THE FINAL REPORT
+# Save plot object
+ggsave( filename = here("Analysis Plots", "paf_vs_remoteness.png"),
+        plot = com_paf_ra,
+        dpi = 300, 
+        width = 10,   
+        height = 6.5,   
+        units = "in",  
+        bg = "white")
+```
+
+## Combined_PAF Correlation Matrix
+
+```{r comb_paf_corr}
+
+# Calculate the Spearman Correlation
+cor_matrix <- cor(pha_map_smooth %>% select(combined_paf_by_smooth, 
+                                           combined_paf_add_smooth, 
+                                           irsd_score, irsd_quintile, 
+                                           pha_decile, aust_rank) %>%
+                    st_drop_geometry() %>% 
+                    data.matrix() %>% 
+                    cor(method = "spearman", 
+                        use = "pairwise.complete.obs"))
+
+# Visualise the correlation matrix
+corrplot(cor_matrix, 
+         method = "color", 
+         type = "upper", 
+         addCoef.col = "white",
+         tl.col = "black",
+         number.cex = 0.6, 
+         tl.cex = 0.6,
+         diag = FALSE)
+
+```
+
+# Global Moran's I Test
+
+```{r}
+
+# Perform Global Moran's I test
+# zero.policy = TRUE accounts for potential spatial islands (PHAs with no neighbors)
+moran_test_smooth <- moran.test(
+  x = pha_map_smooth$combined_paf_add_smooth, 
+  listw = lw, 
+  zero.policy = TRUE, 
+  na.action = na.omit
+)
+
+# Print the results
+print(moran_test_smooth)
+
+```
+
+# Bayesian Model with INLA
+
+Since Moran's I indicated "n reduced by no-neighbour observations," we must handle these islands (e.g., Tasmania or small offshore islands) so the INLA model doesn't fail.
+
+```{r}
+# PREPARE TARGET VARIABLE & SPATIAL ID 
+# Create a unique numeric ID for the INLA spatial components
+pha_map_smooth$id_numeric <- 1:nrow(pha_map_smooth)
+
+# SPATIAL GRAPH PREPARATION 
+# Define the file path for the INLA graph
+inla_graph_file <- "pha_map.graph"
+
+# Convert the neighborhood list (nb) to INLA format 
+nb2INLA(inla_graph_file, nb)
+
+# Read the graph back into an INLA-compatible object
+adj_graph <- inla.read.graph(filename = inla_graph_file)
+
+# DATA FINALISATION
+# Convert the sf object to a standard data frame
+# Drop the 'geometry' column to prevent overhead and potential errors in INLA
+dementia_inla <- as.data.frame(pha_map_smooth)
+dementia_inla$geometry <- NULL 
+
+```
+
+## Combined PAF vs RA
+
+```{r}
+# RUN BYM2 MODEL
+
+# Define the formula:
+# id_numeric is used for the BYM2 model, which combines:
+# 1. An intrinsic autoregressive component (spatial structure)
+# 2. An unstructured exchangeable component
+formula_1 <- combined_paf_add_smooth ~ ra_name + 
+  f(id_numeric, model = "bym2", graph = adj_graph, scale.model = TRUE)
+
+# Execute the INLA model
+m1 <- inla(formula_1,
+           family = "beta",
+           data = dementia_inla,
+           control.predictor = list(compute = TRUE, link = 1),
+           control.compute = list(dic = TRUE, waic = TRUE, cpo = TRUE))
+
+# OUTPUT SUMMARY
+summary(m1)
+
+```
+
+**INTERPRETATION OF HYDROLOGICAL/SPATIAL HYBRID HYPERPARAMETERS**
+
+The BYM2 framework parameterizes the spatial random effect using 'Phi' (mixing parameter). Phi scales from 0 to 1 and partitions the total random-effect variance: - Phi -\> 1: Variance is dominated by the intrinsic conditional autoregressive (ICAR) spatial component, signifying highly intense neighborhood smoothing. - Phi -\> 0: Variance is dominated by independent, non-spatial overdispersion.
+
+The hyperparameter diagnostics from the BYM2 model firmly justify the integration of a spatial framework. The mixing parameter (Phi) yielded a posterior mean of 0.985 (95% CrI: 0.945, 0.999) and a posterior mode of 0.997. This empirically demonstrates that 98.5% of the unexplained residual variance in the Combined PAF model is accounted for by intrinsic spatial structure (neighboring clustering effects), rather than unstructured random overdispersion. Consequently, a highly powerful spatial smoothing process was actively executed by the model, successfully borrowing strength from adjacent Population Health Areas (PHAs) to stabilize local estimates.
+
+### Odds Ratio
+
+```{r}
+# Extract fixed effects table ftom INLA
+fixed_effects_ra <- m1$summary.fixed
+
+# Calculate Odds Ratio (OR) and 95% Credible Interval
+or_paf_ra <- data.frame(
+  Variable = rownames(fixed_effects_ra),
+  OR       = exp(fixed_effects_ra$mean),
+  Lower_CI = exp(fixed_effects_ra$`0.025quant`),
+  Upper_CI = exp(fixed_effects_ra$`0.975quant`)
+)
+
+# Round numeric values to 4 decimal places
+or_paf_ra[-1] <- round(or_paf_ra[-1], 2)
+
+print(or_paf_ra)
+
+```
+
+### Estimated PAF per Regions
+
+In brief, the estimated PAF is obtained through three main stages: extracting the model coefficients, calculating the linear combinations (predictors) for each region, and back-transforming from the logit scale to a percentage scale.
+
+```{r}
+
+# EXTRACT RAW FIXED EFFECTS FROM THE INLA MODEL
+fixed_effects <- m1$summary.fixed
+
+# TRANSFORMATION PIPELINE (MANUAL INVERSE-LOGIT)
+# Create a basic inverse-logit function
+inv_logit <- function(x) {
+  return(exp(x) / (1 + exp(x)))
+}
+
+estimated_paf <- fixed_effects %>%
+  # Convert row names to a 'Region' column
+  tibble::rownames_to_column(var = "Region") %>%
+  mutate(
+    # Clean region names for presentation in the table
+    Region = case_when(
+      Region == "(Intercept)" ~ "Major Cities (Intercept)",
+      Region == "ra_nameInner Regional Australia" ~ "Inner Regional Australia",
+      Region == "ra_nameOuter Regional Australia" ~ "Outer Regional Australia",
+      Region == "ra_nameRemote Australia" ~ "Remote Australia",
+      TRUE ~ Region
+    )
+  ) %>%
+  # Linear Predictor Calculation Step based on Region type
+  mutate(
+    # Extract the raw beta coefficient values
+    Coefficient_Beta = mean,
+    
+    # Calculate the Linear Predictor (Accumulating Beta relative to the Intercept)
+    # Categories other than the intercept must be added to the intercept value
+    Linear_Predictor = case_when(
+      Region == "Major Cities (Intercept)" ~ Coefficient_Beta,
+      TRUE ~ Coefficient_Beta + fixed_effects["(Intercept)", "mean"]
+    ),
+    
+    # Calculate the lower and upper bounds of the 95% Credible Interval 
+    Linear_Predictor_Lo = case_when(
+      Region == "Major Cities (Intercept)" ~ `0.025quant`,
+      TRUE ~ `0.025quant` + fixed_effects["(Intercept)", "0.025quant"]
+    ),
+    Linear_Predictor_Hi = case_when(
+      Region == "Major Cities (Intercept)" ~ `0.975quant`,
+      TRUE ~ `0.975quant` + fixed_effects["(Intercept)", "0.975quant"]
+    )
+  ) %>%
+  # Back-Transformation Step 
+  # Applying the inverse-logit function and converting to percentage
+  mutate(
+    Estimated_PAF_Pct = round((inv_logit(Linear_Predictor) * 100), 2),
+    Credible_Interval_95 = paste0(
+      "[", 
+      round(inv_logit(Linear_Predictor_Lo) * 100, 1), "%, ", 
+      round(inv_logit(Linear_Predictor_Hi) * 100, 1), "%]"
+    )
+  ) %>%
+  
+  # Select and clean up columns 
+  select(
+    Region, 
+    'Coefficient (ß)' = Coefficient_Beta, 
+    'Estimated PAF (%)' = Estimated_PAF_Pct, 
+    '95% Credible Interval' = Credible_Interval_95
+  )
+
+# DISPLAY RESULTS
+print(estimated_paf)
+
+```
+
+Outer Regional Australia exhibited the highest preventable dementia risk burden, with an Estimated PAF of 47.6% (95% CrI: 46.5% - 48.6%). This implies that if all selected modifiable risk factors were completely eradicated, 47.6% of the total dementia cases in this regional population could theoretically be averted. This high preventable proportion is driven by an elevated risk profile, where residents in Outer Regional areas have 13% higher odds (OR = 1.130, 95% CrI: 1.095 - 1.167) of accumulating dementia risk factors compared to those in Major Cities
+
+## Combined PAF vs IRSD Quintile
+
+```{r}
+# Model: PAF vs IRSD Quantile
+formula_2 <- combined_paf_add_smooth ~ irsd_quintile_fct +
+  f(id_numeric, model = "bym2", graph = adj_graph, scale.model = TRUE)
+
+m2 <- inla(formula_2,
+           family = "beta",
+           data = dementia_inla,
+           control.predictor = list(compute = TRUE, link = 1),
+           control.compute = list(dic = TRUE, waic = TRUE, cpo = TRUE))
+
+summary(m2)
+
+```
+
+### Odds Ratio
+
+```{r}
+# Extract fixed effects table from INLA
+fe_quintile <- m2$summary.fixed
+
+# Calculate Odds Ratio (OR) and 95% Credible Interval
+or_paf_quintile <- data.frame(
+  Variable = rownames(fe_quintile),
+  OR       = exp(fe_quintile$mean),
+  Lower_CI = exp(fe_quintile$`0.025quant`),
+  Upper_CI = exp(fe_quintile$`0.975quant`)
+)
+
+# Round numeric values to 4 decimal places
+or_paf_quintile[-1] <- round(or_paf_quintile[-1], 2)
+
+print(or_paf_quintile)
+
+```
+
+### Estimated PAF per Quintiles
+
+```{r}
+
+# EXTRACT RAW FIXED EFFECTS FROM THE IRSD MODEL (M2)
+fixed_effects_quintile <- m2$summary.fixed
+
+# TRANSFORMATION PIPELINE
+estimated_paf_quintile <- fixed_effects_quintile %>%
+  tibble::rownames_to_column(var = "Parameter") %>%
+  mutate(
+    Coefficient_Beta = mean,
+    Linear_Predictor = case_when(
+      Parameter == "(Intercept)" ~ Coefficient_Beta,
+      TRUE ~ Coefficient_Beta + fixed_effects_quintile["(Intercept)", "mean"]
+    ),
+    
+    # Calculate 95% CrI lower bound
+    Linear_Predictor_Lo = case_when(
+      Parameter == "(Intercept)" ~ `0.025quant`,
+      TRUE ~ `0.025quant` + fixed_effects_quintile["(Intercept)", "0.025quant"]
+    ),
+    
+    # # Calculate 95% CrI upper bound
+    Linear_Predictor_Hi = case_when(
+      Parameter == "(Intercept)" ~ `0.975quant`,
+      TRUE ~ `0.975quant` + fixed_effects_quintile["(Intercept)", "0.975quant"]
+    )
+  ) %>%
+  
+  # BACK-TRANSFORMATION TO PERCENTAGE SCALE
+  mutate(
+    Estimated_PAF_Pct = round(inv_logit(Linear_Predictor) * 100, 1),
+    Credible_Interval_95 = paste0(
+      "[", 
+      round(inv_logit(Linear_Predictor_Lo) * 100, 1), "%, ", 
+      round(inv_logit(Linear_Predictor_Hi) * 100, 1), "%]"
+    )
+  ) %>%
+  
+  # CLEAN PRESENTATION NAMES FOR TABLE
+  mutate(
+    Socioeconomic_Status = case_when(
+      Parameter == "(Intercept)"         ~ "Quintile 1 (Most Disadv)",
+      Parameter == "irsd_quintile_fctQ2" ~ "Quintile 2",
+      Parameter == "irsd_quintile_fctQ3" ~ "Quintile 3",
+      Parameter == "irsd_quintile_fctQ4" ~ "Quintile 4",
+      Parameter == "irsd_quintile_fctQ5 (Least Disadv)" ~ "Quintile 5 (Least Disadv)",
+      TRUE ~ Parameter
+    )
+  ) %>%
+  
+  # SELECT & RENAME COLUMNS FOR PRESENTATION
+  select(
+    `Socioeconomic Status (IRSD)` = Socioeconomic_Status, 
+    'Coefficient (ß)' = Coefficient_Beta, 
+    'Estimated PAF (%)' = Estimated_PAF_Pct, 
+    '95% Credible Interval' = Credible_Interval_95
+  )
+
+# DISPLAY THE RESULTS
+estimated_paf_quintile
+
+```
+
+**Model Summary: Combined PAF vs. Socioeconomic Disadvantage (IRSD)**
+
+**Fixed Effects (Socioeconomic Gradient)**: - **Reference Group**: Quintile 1 (Most Disadvantaged) serves as the baseline (Intercept: -0.033).
+
+- **Consistent Negative Association**: All subsequent quintiles (Q2 to Q5) show statistically clear negative coefficients, indicating that as socioeconomic advantage increases, the Combined PAF for dementia decreases.
+
+-**Strongest Impact**: Quintile 5 (Least Disadvantaged) demonstrates the largest reduction in risk burden (mean} = -0.291) compared to the most disadvantaged areas.
+
+- **Statistical Significance**: The 95% Credible Intervals (CrI) for all quintiles (Q2–Q5) do not cross zero, confirming a robust socioeconomic gradient in modifiable dementia risk.
+
+**Hyperparameters & Model Fit**: - **High Precision**: The precision parameter for the Beta distribution is high (mean = 754.8), indicating a very tight fit and low unexplained noise in the data.
+
+- **Reliability**: The narrow credible interval for precision (673.6 to 842.1) confirms the stability of the model's estimates.
+
+**Model Performance**: - **Marginal Log-Likelihood**: The value of 3075.65 supports the model's overall goodness-of-fit for explaining the distribution of PAF across socioeconomic strata.
+
+**Key Conclusion**: There is a significant and "clear" socioeconomic inequality in dementia risk burden across Australia. Areas with higher disadvantage (Q1) bear a substantially higher burden of modifiable risk factors compared to more affluent areas (Q5), validating the need for equity-focused public health interventions.
+
+## Combined PAF vs IRSD Decile
+
+```{r}
+# Model: PAF vs IRSD Quantile (factor)
+formula_3 <- combined_paf_add_smooth ~ pha_decile_fct +
+  f(id_numeric, model = "bym2", graph = adj_graph, scale.model = TRUE)
+
+
+m3 <- inla(formula_3,
+           family = "beta",
+           data = dementia_inla,
+           control.predictor = list(compute = TRUE, link = 1),
+           control.compute = list(dic = TRUE, waic = TRUE, cpo = TRUE))
+
+summary(m3)
+
+```
+
+### Odds Ratio
+
+```{r}
+# Extract fixed effects table ftom INLA
+fe_decile <- m3$summary.fixed
+
+# Calculate Odds Ratio (OR) and 95% Credible Interval
+or_paf_decile <- data.frame(
+  Variable = rownames(fe_decile),
+  OR       = exp(fe_decile$mean),
+  Lower_CI = exp(fe_decile$`0.025quant`),
+  Upper_CI = exp(fe_decile$`0.975quant`)
+)
+
+# Round numeric values to 4 decimal places
+or_paf_decile[-1] <- round(or_paf_decile[-1], 2)
+
+# Print the table
+print(or_paf_decile)
+
+```
+
+### Estimated PAF by Decile
+
+```{r}
+# EXTRACT RAW FIXED EFFECTS FROM THE DECILE MODEL
+fixed_effects_decile <- m3$summary.fixed 
+
+# TRANSFORMATION PIPELINE FOR DECILES
+estimated_paf_decile <- fixed_effects_decile %>%
+  # Convert row names to an explicit 'Socioeconomic_Status' column
+  tibble::rownames_to_column(var = "Socioeconomic_Status") %>%
+  mutate(
+    # Clean and standardize the decile labels to make them look professional
+    Socioeconomic_Status = case_when(
+      Socioeconomic_Status == "(Intercept)"      ~ "Decile 1 (Most Disadv)",
+      Socioeconomic_Status == "pha_decile_fct2"  ~ "Decile 2",
+      Socioeconomic_Status == "pha_decile_fct3"  ~ "Decile 3",
+      Socioeconomic_Status == "pha_decile_fct4"  ~ "Decile 4",
+      Socioeconomic_Status == "pha_decile_fct5"  ~ "Decile 5",
+      Socioeconomic_Status == "pha_decile_fct6"  ~ "Decile 6",
+      Socioeconomic_Status == "pha_decile_fct7"  ~ "Decile 7",
+      Socioeconomic_Status == "pha_decile_fct8"  ~ "Decile 8",
+      Socioeconomic_Status == "pha_decile_fct9"  ~ "Decile 9",
+      Socioeconomic_Status == "pha_decile_fct10" ~ "Decile 10 (Least Disadv)",
+      TRUE ~ Socioeconomic_Status
+    )
+  ) %>%
+  
+  # LINEAR PREDICTOR CALCULATION STEP
+  mutate(
+    Coefficient_Beta = mean,
+    
+    # Accumulate the beta mean estimates relative to the Intercept (Decile 1)
+    Linear_Predictor = case_when(
+      Socioeconomic_Status == "Decile 1 (Most Disadvantaged)" ~ Coefficient_Beta,
+      TRUE ~ Coefficient_Beta + fixed_effects_decile["(Intercept)", "mean"]
+    ),
+    
+    # Accumulate the lower and upper bounds of the 95% Bayesian Credible Interval
+    Linear_Predictor_Lo = case_when(
+      Socioeconomic_Status == "Decile 1 (Most Disadvantaged)" ~ `0.025quant`,
+      TRUE ~ `0.025quant` + fixed_effects_decile["(Intercept)", "0.025quant"]
+    ),
+    Linear_Predictor_Hi = case_when(
+      Socioeconomic_Status == "Decile 1 (Most Disadvantaged)" ~ `0.975quant`,
+      TRUE ~ `0.975quant` + fixed_effects_decile["(Intercept)", "0.975quant"]
+    )
+  ) %>%
+  
+  # BACK-TRANSFORMATION TO PERCENTAGE SCALE
+  mutate(
+    Estimated_PAF_Pct = round(inv_logit(Linear_Predictor) * 100, 1),
+    Credible_Interval_95 = paste0(
+      "[", 
+      round(inv_logit(Linear_Predictor_Lo) * 100, 1), "%, ", 
+      round(inv_logit(Linear_Predictor_Hi) * 100, 1), "%]"
+    )
+  ) %>%
+  
+  # SELECT & RENAME COLUMNS FOR PRESENTATION
+  select(
+    `Socioeconomic Status (Decile)` = Socioeconomic_Status, 
+    'Coefficient (ß)' = Coefficient_Beta, 
+    'Estimated PAF (%)' = Estimated_PAF_Pct, 
+    '95% Credible Interval' = Credible_Interval_95
+  )
+
+# DISPLAY THE RESULTS
+estimated_paf_decile
+
+```
+
+## Interaction: Combined PAF \~ IRSD Quintile \* RA
+
+**Check the tabulation table first**
+
+```{r}
+table(dementia_inla$irsd_quintile_fct, dementia_inla$ra_name)
+
+```
+
+Data Sparsity (Sample Size Constraints): A cross-tabulation of geographic remoteness against IRSD quintiles revealed critical cell deficiencies in highly remote strata. Specifically, within Remote Australia, Quintile 4 contains only 1 Population Health Area (PHA) and Quintile 5 contains only 2 PHAs, while Outer Regional Australia has only 2 PHAs in Quintile 5. In Bayesian spatial modeling (BYM2), executing full interaction terms on cells where n \<= 2 causes severe model instability, resulting in overparameterization and failing to produce reliable posterior estimates.
+
+### Model: RA 4 categories
+
+```{r}
+
+# Interaction Formula
+formula_4 <- combined_paf_add_smooth ~ irsd_quintile_fct * ra_name +
+  f(id_numeric, model = "bym2", graph = adj_graph, scale.model = TRUE)
+
+# Running Model
+m4 <- inla(formula_4,
+           family = "beta",
+           data = dementia_inla,
+           control.predictor = list(compute = TRUE, link = 1),
+           control.compute = list(dic = TRUE, waic = TRUE, cpo = TRUE))
+
+summary(m4)
+
+```
+
+Statistical Non-Significance: The empirical output of the fully saturated model demonstrated that the interaction coefficients for the highest remote tier were highly unstable and statistically non-significant. The 95% Bayesian Credible Intervals for all Remote Australia interaction terms heavily overlapped zero (e.g., Q5 x Remote 95% CrI: \[-0.150, 0.172\]). This confirmed that the data could not support a distinct socioeconomic gradient for individual remote categories, making pooling mathematically necessary.
+
+**Collapse Outer Regional and Remote Areas**
+
+```{r}
+
+# New column named ra_merged
+dementia_inla <- dementia_inla %>%
+  mutate(
+    ra_merged = case_when(
+      ra_name == "Major Cities of Australia" ~ "Major Cities",
+      ra_name == "Inner Regional Australia" ~ "Inner Regional",
+      ra_name == "Outer Regional Australia" ~ "Outer Regional & Remote",
+      ra_name == "Remote Australia"          ~ "Outer Regional & Remote",
+      TRUE                                   ~ as.character(ra_name)
+    ),
+    # Mutate as factor
+    ra_merged = as.factor(ra_merged)
+  )
+
+# Verification
+table(dementia_inla$irsd_quintile_fct, dementia_inla$ra_merged)
+
+```
+
+**Relevel the new remoteness category**
+
+```{r}
+# Reference: Major Cities
+dementia_inla$ra_merged <- factor(dementia_inla$ra_merged, 
+                                     levels = c("Major Cities", 
+                                                "Inner Regional", 
+                                                "Outer Regional & Remote"))
+```
+
+### New Interaction Model (Aggregated RA)
+
+```{r}
+
+formula_5 <- combined_paf_add_smooth ~ irsd_quintile_fct * ra_merged +
+  f(id_numeric, model = "bym2", graph = adj_graph, scale.model = TRUE)
+
+# Running model
+m5 <- inla(formula_5,
+           family = "beta",
+           data = dementia_inla,
+           control.predictor = list(compute = TRUE, link = 1),
+           control.compute = list(dic = TRUE, waic = TRUE, cpo = TRUE))
+
+summary(m5)
+
+```
+
+### Odds Ratio - RA Merged Model
+
+```{r}
+# Extract fixed effects table from INLA
+fe_int_merged <- m5$summary.fixed
+
+# Calculate Odds Ratio (OR) and 95% Credible Interval
+or_int_merged <- data.frame(
+  Variable = rownames(fe_int_merged),
+  OR       = round(exp(fe_int_merged$mean), 2),
+  Lower_CI = round(exp(fe_int_merged$`0.025quant`), 2),
+  Upper_CI = round(exp(fe_int_merged$`0.975quant`), 2)
+)
+
+# Round numeric values to 4 decimal places
+or_int_merged[-1] <- round(or_int_merged[-1], 4)
+
+or_int_merged
+
+```
+
+The interaction model evaluated whether the socioeconomic gradient of preventable dementia risk burden (Estimated PAF) varies significantly across different remoteness areas in Australia. Following the consolidation of non-urban strata into "Inner Regional" and "Outer Regional & Remote," the empirical findings demonstrate two key patterns:
+
+1.  Persistence of the Main Socioeconomic Gradient: A clear and strong socioeconomic gradient remains highly visible in the main effects. As area-level disadvantage decreases from Quintile 1 (Most Disadvantaged) to Quintile 5 (Least Disadvantaged), the raw log-odds coefficients become progressively more negative (Q2 = -0.087 down to Q5 = -0.276). This confirms that higher socioeconomic status is universally associated with a lower baseline preventable dementia risk burden across Australia.
+
+2.  Absence of Significant Interaction Effects: Crucially, almost all interaction terms between the IRSD quintiles and the merged remoteness categories are statistically non-significant, as their 95% Bayesian Credible Intervals (CrI) heavily overlap zero. For example, the interaction for the most affluent regional cohort (Quintile 5 x Outer Regional & Remote) yields a coefficient of -0.011 with a 95% CrI of [-0.106, 0.085].
+
+**Public Health Conclusion** The lack of significant interaction effects indicates that the socioeconomic gradient of dementia risk does not meaningfully change shape across different geographic regions. In other words, the absolute reduction in preventable dementia risk burden observed as one moves from a socioeconomically disadvantaged quintile to an affluent quintile operates uniformly, whether the population resides in Major Cities, Inner Regional areas, or Outer Regional & Remote Australia.
+
+This suggests that structural interventions targeting modifiable lifestyle and health risk factors will yield highly consistent, predictable health benefits nationwide, regardless of regional geographic location.
+
+### Odds Ratio
+
+```{r}
+
+# ============================================================================
+# EXTRACT RAW FIXED EFFECTS & ODDS RATIOS (MODEL m5)
+# ============================================================================
+
+raw_fixed_effects <- m5$summary.fixed %>%
+  rownames_to_column(var = "Parameter") %>%
+  mutate(
+    # Calculate Odds Ratios and 95% CrI bounds
+    Odds_Ratio = exp(mean),
+    OR_Lower_CrI = exp(`0.025quant`),
+    OR_Upper_CrI = exp(`0.975quant`),
+    
+    # Format Beta Coefficient with 95% CrI
+    Beta_Formatted = sprintf("%0.3f [%0.3f, %0.3f]", 
+                             mean, `0.025quant`, `0.975quant`),
+    
+    # Format Odds Ratio with 95% CrI
+    OR_Formatted = sprintf("%0.2f [%0.2f, %0.2f]", 
+                           Odds_Ratio, OR_Lower_CrI, OR_Upper_CrI)
+  ) %>%
+  select(Parameter, 'Posterior Beta [95% CrI]' = Beta_Formatted, 
+         'Odds Ratio [95% CrI]' = OR_Formatted)
+
+# Display the raw coefficients table
+raw_fixed_effects
+
+```
+
+### Estimated PAF for Main Effects
+
+```{r}
+# Extract fixed effects from the interaction model
+fe_m5 <- m5$summary.fixed
+
+
+# ESTIMATED PAF FOR IRSD MAIN EFFECTS (Reference: Major Cities)
+
+paf_main_irsd <- fe_m5 %>%
+  rownames_to_column(var = "Variable") %>%
+  filter(grepl("irsd_quintile_fct", Variable) & !grepl(":", Variable) | Variable == "(Intercept)") %>%
+  mutate(
+    Socioeconomic_Status = case_when(
+      Variable == "(Intercept)" ~ "Q1 (Most Disadv) [Ref]",
+      Variable == "irsd_quintile_fctQ2" ~ "Q2",
+      Variable == "irsd_quintile_fctQ3" ~ "Q3",
+      Variable == "irsd_quintile_fctQ4" ~ "Q4",
+      Variable == "irsd_quintile_fctQ5 (Least Disadv)" ~ "Q5 (Least Disadv)"
+    ),
+    # Accumulate linear predictors relative to Intercept baseline
+    LP    = ifelse(Variable == "(Intercept)", mean, 
+                   mean + fe_m5["(Intercept)", "mean"]),
+    
+    LP_Lo = ifelse(Variable == "(Intercept)", 
+                   `0.025quant`, 
+                   `0.025quant` + fe_m5["(Intercept)", "0.025quant"]),
+    
+    LP_Hi = ifelse(Variable == "(Intercept)", 
+                   `0.975quant`, 
+                   `0.975quant` + fe_m5["(Intercept)", "0.975quant"]),
+    
+    # Transform to Percentage Scale
+    Estimated_PAF_Pct = inv_logit(LP) * 100,
+    Lower_CrI         = inv_logit(LP_Lo) * 100,
+    Upper_CrI         = inv_logit(LP_Hi) * 100,
+    
+    `Estimated PAF (%) [95% CrI]` = sprintf("%0.1f%% [%0.1f%%, %0.1f%%]",
+                                            Estimated_PAF_Pct, 
+                                            Lower_CrI, 
+                                            Upper_CrI)
+  ) %>%
+  select(`Socioeconomic Status (IRSD)` = Socioeconomic_Status, 
+         `Estimated PAF (%) [95% CrI]`)
+
+# ============================================================================
+# ESTIMATED PAF FOR REMOTENESS MAIN EFFECTS (Reference: Q1 Most Disadv)
+# ============================================================================
+paf_main_remoteness <- fe_m5 %>%
+  rownames_to_column(var = "Variable") %>%
+  filter(grepl("ra_merged", Variable) & !grepl(":", Variable) | Variable == "(Intercept)") %>%
+  mutate(
+    Remoteness_Area = case_when(
+      Variable == "(Intercept)" ~ "Major Cities [Ref]",
+      Variable == "ra_mergedInner Regional" ~ "Inner Regional",
+      Variable == "ra_mergedOuter Regional & Remote" ~ "Outer Regional & Remote"),
+    
+    # Accumulate linear predictors relative to Intercept baseline
+    LP    = ifelse(Variable == "(Intercept)", 
+                   mean, 
+                   mean + fe_m5["(Intercept)", "mean"]),
+    
+    LP_Lo = ifelse(Variable == "(Intercept)", 
+                   `0.025quant`, 
+                   `0.025quant` + fe_m5["(Intercept)", "0.025quant"]),
+    
+    LP_Hi = ifelse(Variable == "(Intercept)", 
+                   `0.975quant`, 
+                   `0.975quant` + fe_m5["(Intercept)", "0.975quant"]),
+    
+    # Transform to Percentage Scale
+    Estimated_PAF_Pct = inv_logit(LP) * 100,
+    Lower_CrI         = inv_logit(LP_Lo) * 100,
+    Upper_CrI         = inv_logit(LP_Hi) * 100,
+    
+    `Estimated PAF (%) [95% CrI]` = sprintf("%0.1f%% [%0.1f%%, %0.1f%%]",
+                                            Estimated_PAF_Pct, 
+                                            Lower_CrI, 
+                                            Upper_CrI)
+  ) %>%
+  select(`Remoteness Area` = Remoteness_Area, 
+         `Estimated PAF (%) [95% CrI]`)
+
+paf_main_irsd
+paf_main_remoteness
+
+```
+
+### Interaction (Estimated PAF)
+
+```{r}
+
+fitted_interaction <- m5$summary.fitted.values
+
+interaction_paf_table <- dementia_inla %>%
+  bind_cols(fitted_interaction) %>%
+  group_by(irsd_quintile_fct, ra_merged) %>%
+  summarise(
+    Mean_PAF = mean(mean) * 100,
+    Lower_CrI = mean(`0.025quant`) * 100,
+    Upper_CrI = mean(`0.975quant`) * 100,
+    .groups = "drop"
+  ) %>%
+
+  mutate(
+    Formatted_Value = sprintf("%0.1f%% [%0.1f%%, %0.1f%%]", 
+                              Mean_PAF, Lower_CrI, Upper_CrI))
+
+
+interaction_matrix <- interaction_paf_table %>%
+  select(irsd_quintile_fct, ra_merged, Formatted_Value) %>%
+  pivot_wider(names_from = ra_merged, 
+              values_from = Formatted_Value)
+
+interaction_matrix
+
+```
+
+## Additive Model: IRSD Quintile + Remoteness (4 categories)
+
+```{r}
+
+# Additive Formula
+formula_6 <- combined_paf_add_smooth ~ irsd_quintile_fct + ra_name +
+  f(id_numeric, model = "bym2", graph = adj_graph)
+
+# Running Model
+m6 <- inla(formula_6,
+           family = "beta",
+           data = dementia_inla,
+           control.predictor = list(compute = TRUE, link = 1),
+           control.compute = list(dic = TRUE, waic = TRUE, cpo = TRUE))
+
+summary(m6)
+
+```
+
+### Odds Ratio - Additive Model
+
+```{r}
+# Extract fixed effects table from INLA
+fe_add <- m6$summary.fixed
+
+# Calculate Odds Ratio (OR) and 95% Credible Interval
+or_add <- data.frame(
+  Variable = rownames(fe_add),
+  OR       = exp(fe_add$mean),
+  Lower_CI = exp(fe_add$`0.025quant`),
+  Upper_CI = exp(fe_add$`0.975quant`)
+)
+
+# Round numeric values to 4 decimal places
+or_add[-1] <- round(or_add[-1], 2)
+
+print(or_add)
+
+```
+
+The multivariable additive model shows that both socioeconomic status (IRSD) and geographic remoteness are independently associated with dementia risk burden (PAF).
+
+**Socioeconomic Status:** A clear social gradient was observed; higher socioeconomic wealth is significantly associated with lower dementia PAFs compared to the most disadvantaged areas (Q1), with the largest reduction seen in the least disadvantaged quintile (Q5)
+
+**Remoteness:** Compared to Major Cities, dementia PAFs are significantly higher in Inner Regional and Outer Regional areas. Conversely, Remote Australia does not show a statistically significant difference, likely due to limited statistical power from small cell counts.
+
+### Estimated PAF
+
+```{r}
+
+# EXTRACT RAW FIXED EFFECTS
+fixed_effects <- m6$summary.fixed
+
+# PIPELINE TRANSFORMATION
+estimated_paf_add <- fixed_effects %>%
+  tibble::rownames_to_column(var = "Parameter") %>%
+  mutate(
+
+    Variable_Group = case_when(
+      Parameter == "(Intercept)" ~ "Major Cities & Q1 (Base Intercept)",
+      Parameter == "irsd_quintile_fctQ2" ~ "Q2 (Disadvantaged)",
+      Parameter == "irsd_quintile_fctQ3" ~ "Q3 (Middle)",
+      Parameter == "irsd_quintile_fctQ4" ~ "Q4 (Advantaged)",
+      Parameter == "irsd_quintile_fctQ5 (Least Disadv)" ~ "Q5 (Least Disadvantaged)",
+      Parameter == "ra_nameInner Regional Australia" ~ "Inner Regional Australia",
+      Parameter == "ra_nameOuter Regional Australia" ~ "Outer Regional Australia",
+      Parameter == "ra_nameRemote Australia" ~ "Remote Australia",
+      TRUE ~ Parameter
+    )
+  ) %>%
+  mutate(
+    Coefficient_Beta = mean,
+    
+    Linear_Predictor = case_when(
+      Parameter == "(Intercept)" ~ Coefficient_Beta,
+      TRUE ~ Coefficient_Beta + fixed_effects["(Intercept)", "mean"]
+    ),
+    
+    Linear_Predictor_Lo = case_when(
+      Parameter == "(Intercept)" ~ `0.025quant`,
+      TRUE ~ `0.025quant` + fixed_effects["(Intercept)", "0.025quant"]
+    ),
+    
+    Linear_Predictor_Hi = case_when(
+      Parameter == "(Intercept)" ~ `0.975quant`,
+      TRUE ~ `0.975quant` + fixed_effects["(Intercept)", "0.975quant"]
+    )
+  ) %>%
+  # BACK-TRANSFORMATION TO PERCENTAGE (%)
+  mutate(
+    Estimated_PAF_Pct = round(inv_logit(Linear_Predictor) * 100, 1),
+    Credible_Interval_95 = paste0(
+      "[", 
+      round(inv_logit(Linear_Predictor_Lo) * 100, 1), "%, ", 
+      round(inv_logit(Linear_Predictor_Hi) * 100, 1), "%]"
+    )
+  ) %>%
+  # SELECT COLUMNS
+  select(
+    'Variable / Group' = Variable_Group, 
+    'Coefficient (ß)' = Coefficient_Beta, 
+    'Estimated PAF (%)' = Estimated_PAF_Pct, 
+    '95% Credible Interval' = Credible_Interval_95
+  )
+
+# DISPLAY RESULTS
+estimated_paf_add
+
+```
+
+## Additive Model: IRSD Quintile + RA Merged
+
+```{r}
+
+# Additive Formula
+formula_7 <- combined_paf_add_smooth ~ irsd_quintile_fct + ra_merged +
+  f(id_numeric, model = "bym2", graph = adj_graph, scale.model = TRUE)
+
+# Running Model
+m7 <- inla(formula_7,
+           family = "beta",
+           data = dementia_inla,
+           control.predictor = list(compute = TRUE, link = 1),
+           control.compute = list(dic = TRUE, waic = TRUE, cpo = TRUE))
+
+summary(m7)
+
+```
+
+After collapsing Outer Regional and Remote areas to address small cell counts, the multivariable additive model demonstrated that socioeconomic disadvantage and geographic remoteness remain independently and significantly associated with dementia PAFs.
+
+**Socioeconomic Status:** A robust and consistent socioeconomic gradient persists, where higher wealth quintiles (Q5) are associated with lower dementia risk burden compared to Q1.
+
+**Remoteness:** When adjusting for IRSD, both Inner Regional and Outer Regional & Remote areas show significantly higher dementia PAFs compared to Major Cities.
+
+Notably, controlling for socioeconomic status attenuated the effect of the Outer Regional & Remote category by over half, indicating that a substantial portion of the crude geographic disparity is confounded by localized socioeconomic disadvantage.
+
+### Odds Ratio - Additive Model IRSD Quintile + RA merged
+
+```{r}
+# Extract fixed effects table from INLA
+fe_add_col <- m7$summary.fixed
+
+# Calculate Odds Ratio (OR) and 95% Credible Interval
+or_add_col <- data.frame(
+  Variable = rownames(fe_add_col),
+  OR       = exp(fe_add_col$mean),
+  Lower_CI = exp(fe_add_col$`0.025quant`),
+  Upper_CI = exp(fe_add_col$`0.975quant`)
+)
+
+# Round numeric values to 4 decimal places
+or_add_col[-1] <- round(or_add_col[-1], 2)
+
+print(or_add_col)
+
+```
+
+### Estimated PAF
+
+```{r}
+
+# Extract raw fixed effects from the merged model
+fixed_effects_merged <- m7$summary.fixed
+
+# Transformation pipeline for the 3-category additive model
+estimated_paf_merged <- fixed_effects_merged %>%
+  tibble::rownames_to_column(var = "Parameter") %>%
+  mutate(
+    # Clean parameter names
+    Variable_Group = case_when(
+      Parameter == "(Intercept)" ~ "Major Cities & Q1 (Base Intercept)",
+      Parameter == "irsd_quintile_fctQ2" ~ "Q2 (Disadvantaged)",
+      Parameter == "irsd_quintile_fctQ3" ~ "Q3 (Middle)",
+      Parameter == "irsd_quintile_fctQ4" ~ "Q4 (Advantaged)",
+      Parameter == "irsd_quintile_fctQ5 (Least Disadv)" ~ "Q5 (Least Disadvantaged)",
+      Parameter == "ra_mergedInner Regional" ~ "Inner Regional",
+      Parameter == "ra_mergedOuter Regional & Remote" ~ "Outer Regional & Remote",
+      TRUE ~ Parameter
+    )
+  ) %>%
+  mutate(
+    Coefficient_Beta = mean,
+    
+    # Calculate Linear Predictor 
+    Linear_Predictor = case_when(
+      Parameter == "(Intercept)" ~ Coefficient_Beta,
+      TRUE ~ Coefficient_Beta + fixed_effects_merged["(Intercept)", "mean"]
+    ),
+    
+    Linear_Predictor_Lo = case_when(
+      Parameter == "(Intercept)" ~ `0.025quant`,
+      TRUE ~ `0.025quant` + fixed_effects_merged["(Intercept)", "0.025quant"]
+    ),
+    
+    Linear_Predictor_Hi = case_when(
+      Parameter == "(Intercept)" ~ `0.975quant`,
+      TRUE ~ `0.975quant` + fixed_effects_merged["(Intercept)", "0.975quant"]
+    )
+  ) %>%
+  # Apply the existing inv_logit function and convert to percentage
+  mutate(
+    Estimated_PAF_Pct = round(inv_logit(Linear_Predictor) * 100, 1),
+    Credible_Interval_95 = paste0(
+      "[", 
+      round(inv_logit(Linear_Predictor_Lo) * 100, 1), "%, ", 
+      round(inv_logit(Linear_Predictor_Hi) * 100, 1), "%]"
+    )
+  ) %>%
+  # Select and format final columns for table presentation
+  select(
+    'Variable / Group' = Variable_Group, 
+    'Coefficient (ß)' = Coefficient_Beta, 
+    'Estimated PAF (%)' = Estimated_PAF_Pct, 
+    '95% Credible Interval' = Credible_Interval_95
+  )
+
+# Display results
+estimated_paf_merged
+
+```
+
+### Graph for Model m7
+
+```{r}
+# ==============================================================================
+# ESTIMATING ALL COMBINATIONS FOR THE GRAPH
+# ==============================================================================
+
+# Create a full combinations grid (15 unique scenarios)
+plot_data_full <- expand.grid(
+  irsd_quintile_fct = c("Q1 (Most Disadv)", "Q2", "Q3", "Q4", "Q5 (Least Disadv)"),
+  ra_merged = c("Major Cities", "Inner Regional", "Outer Regional & Remote"),
+  stringsAsFactors = FALSE
+)
+
+# Extract fixed effects from m7
+coefs <- m7$summary.fixed
+
+# Calculate Point Estimate, Lower CI, and Upper CI for every single combination
+plot_data_mapped <- plot_data_full %>%
+  mutate(
+    # Map beta means
+    beta_irsd = case_when(
+      irsd_quintile_fct == "Q1 (Most Disadv)" ~ 0,
+      irsd_quintile_fct == "Q2" ~ coefs["irsd_quintile_fctQ2", "mean"],
+      irsd_quintile_fct == "Q3" ~ coefs["irsd_quintile_fctQ3", "mean"],
+      irsd_quintile_fct == "Q4" ~ coefs["irsd_quintile_fctQ4", "mean"],
+      irsd_quintile_fct == "Q5 (Least Disadv)" ~ coefs["irsd_quintile_fctQ5 (Least Disadv)", "mean"]
+    ),
+    beta_ra = case_when(
+      ra_merged == "Major Cities" ~ 0,
+      ra_merged == "Inner Regional" ~ coefs["ra_mergedInner Regional", "mean"],
+      ra_merged == "Outer Regional & Remote" ~ coefs["ra_mergedOuter Regional & Remote", "mean"]
+    ),
+    
+    # Map 0.025quant (Lower Bounds)
+    lo_irsd = case_when(
+      irsd_quintile_fct == "Q1 (Most Disadv)" ~ 0,
+      irsd_quintile_fct == "Q2" ~ coefs["irsd_quintile_fctQ2", "0.025quant"],
+      irsd_quintile_fct == "Q3" ~ coefs["irsd_quintile_fctQ3", "0.025quant"],
+      irsd_quintile_fct == "Q4" ~ coefs["irsd_quintile_fctQ4", "0.025quant"],
+      irsd_quintile_fct == "Q5 (Least Disadv)" ~ coefs["irsd_quintile_fctQ5 (Least Disadv)", "0.025quant"]
+    ),
+    lo_ra = case_when(
+      ra_merged == "Major Cities" ~ 0,
+      ra_merged == "Inner Regional" ~ coefs["ra_mergedInner Regional", "0.025quant"],
+      ra_merged == "Outer Regional & Remote" ~ coefs["ra_mergedOuter Regional & Remote", "0.025quant"]
+    ),
+    
+    # Map 0.975quant (Upper Bounds)
+    hi_irsd = case_when(
+      irsd_quintile_fct == "Q1 (Most Disadv)" ~ 0,
+      irsd_quintile_fct == "Q2" ~ coefs["irsd_quintile_fctQ2", "0.975quant"],
+      irsd_quintile_fct == "Q3" ~ coefs["irsd_quintile_fctQ3", "0.975quant"],
+      irsd_quintile_fct == "Q4" ~ coefs["irsd_quintile_fctQ4", "0.975quant"],
+      irsd_quintile_fct == "Q5 (Least Disadv)" ~ coefs["irsd_quintile_fctQ5 (Least Disadv)", "0.975quant"]
+    ),
+    hi_ra = case_when(
+      ra_merged == "Major Cities" ~ 0,
+      ra_merged == "Inner Regional" ~ coefs["ra_mergedInner Regional", "0.975quant"],
+      ra_merged == "Outer Regional & Remote" ~ coefs["ra_mergedOuter Regional & Remote", "0.975quant"]
+    )
+  ) %>%
+  mutate(
+    # Combine everything via the additive linear predictor equations
+    Linear_Pred    = coefs["(Intercept)", "mean"] + beta_irsd + beta_ra,
+    Linear_Pred_Lo = coefs["(Intercept)", "0.025quant"] + lo_irsd + lo_ra,
+    Linear_Pred_Hi = coefs["(Intercept)", "0.975quant"] + hi_irsd + hi_ra,
+    
+    # Transform to percentage scale using inv_logit function
+    Estimated_PAF  = inv_logit(Linear_Pred) * 100,
+    PAF_Lo         = inv_logit(Linear_Pred_Lo) * 100,
+    PAF_Hi         = inv_logit(Linear_Pred_Hi) * 100
+  )
+
+# Enforce ordered factor levels for clean plotting
+plot_data_mapped$irsd_quintile_fct <- factor(
+  plot_data_mapped$irsd_quintile_fct, 
+  levels = c("Q1 (Most Disadv)", "Q2", "Q3", "Q4", "Q5 (Least Disadv)")
+)
+
+# ------------------------------------------------------------------------------
+# GENERATING THE VISUALIZATION OBJECT
+# ------------------------------------------------------------------------------
+
+# Assigned the ggplot structure to an object named 'paf_trends_plot'
+paf_trends_plot <- ggplot(plot_data_mapped, aes(x = irsd_quintile_fct, 
+                                                y = Estimated_PAF, 
+                                                group = ra_merged, 
+                                                color = ra_merged, 
+                                                fill = ra_merged)) +
+  # Add the shaded 95% Credible Interval bands
+  geom_ribbon(aes(ymin = PAF_Lo, ymax = PAF_Hi), 
+              alpha = 0.15, color = NA) +
+  geom_line(linewidth = 1.2) +
+  geom_point(size = 3) +
+  scale_color_manual(values = c("Major Cities" = "#2c3e50", 
+                                "Inner Regional" = "#e67e22", 
+                                "Outer Regional & Remote" = "#27ae60")) +
+  scale_fill_manual(values = c("Major Cities" = "#2c3e50", 
+                               "Inner Regional" = "#e67e22", 
+                               "Outer Regional & Remote" = "#27ae60")) +
+  theme_minimal(base_size = 13) +
+  labs(
+    title = "Estimated Combined PAF Trends across Socioeconomic and Remoteness Strata",
+    subtitle = "Marginal projections with shaded 95% Credible Intervals",
+    x = "Socioeconomic Disadvantage (IRSD Quintiles)",
+    y = "Estimated Combined PAF (%)",
+    color = "Remoteness Area",
+    fill = "Remoteness Area") +
+  theme(
+    legend.position = "bottom",
+    plot.title = element_text(face = "bold", hjust = 0.5),
+    plot.subtitle = element_text(hjust = 0.5, 
+                                 face = "italic", 
+                                 color = "gray30"),
+    panel.grid.minor = element_blank())
+
+# Print the plot 
+paf_trends_plot
+```
+
+```{r}
+# EXPORTING THE PLOT FILE FOR THE FINAL REPORT
+# Save plot object
+ggsave( filename = here("Analysis Plots", "estimated_paf_trends_plot.png"),
+        plot = paf_trends_plot,
+        dpi = 300, 
+        width = 10,   
+        height = 6.5,   
+        units = "in",  
+        bg = "white")
+```
+
+## Interaction: Combined PAF \~ IRSD Decile \* RA
+
+```{r}
+table(dementia_inla$pha_decile_fct, dementia_inla$ra_name)
+
+```
+
+An interaction model examining IRSD Deciles x Remoteness Areas was omitted due to severe data sparsity. Cross-tabulation revealed absolute structural zeros across multiple categories, including Outer Regional Australia within Deciles 9 and 10, and Remote Australia within Deciles 6, 8, and 10.
+
+In Bayesian spatial regression via R-INLA, cells with zero observations make it mathematically impossible to estimate corresponding joint posterior distributions. Attempting to fit this model causes severe overparameterization and non-convergence (crashing). To maintain statistical validity and model stability, the finer decile scale was abandoned in favor of the structurally stable quintile framework
+
+## Combined PAF vs Aggregated RA
+
+```{r}
+
+# Define the formula:
+formula_8 <- combined_paf_add_smooth ~ ra_merged + 
+  f(id_numeric, model = "bym2", graph = adj_graph, scale.model = TRUE)
+
+# Execute the INLA model
+m8 <- inla(formula_8,
+           family = "beta",
+           data = dementia_inla,
+           control.predictor = list(compute = TRUE, link = 1),
+           control.compute = list(dic = TRUE, waic = TRUE, cpo = TRUE))
+
+# OUTPUT SUMMARY
+summary(m8)
+
+```
+
+### Odds Ratio
+
+```{r}
+# Extract fixed effects table from INLA
+fe_ra_merged <- m8$summary.fixed
+
+# Calculate Odds Ratio (OR) and 95% Credible Interval
+or_fe_merged <- data.frame(
+  Variable = rownames(fe_ra_merged),
+  OR       = exp(fe_ra_merged$mean),
+  Lower_CI = exp(fe_ra_merged$`0.025quant`),
+  Upper_CI = exp(fe_ra_merged$`0.975quant`)
+)
+
+# Round numeric values to 4 decimal places
+or_fe_merged[-1] <- round(or_fe_merged[-1], 4)
+
+# Print the OR
+print(or_fe_merged)
+
+```
+
+### Estimated PAF
+
+```{r}
+
+# Taking fixed effect summary from model m8
+fixed_m8 <- as.data.frame(m8$summary.fixed)
+
+# Calculate the linear predictor
+estimated_paf_m8 <- data.frame(
+  Region = c("Major Cities", "Inner Regional", "Outer Regional & Remote"),
+
+  Logit_Mean = c(
+    fixed_m8["(Intercept)", "mean"],
+    fixed_m8["(Intercept)", "mean"] + fixed_m8["ra_mergedInner Regional", "mean"],
+    fixed_m8["(Intercept)", "mean"] + fixed_m8["ra_mergedOuter Regional & Remote", "mean"]
+  ),
+  Logit_Low = c(
+    fixed_m8["(Intercept)", "0.025quant"],
+    fixed_m8["(Intercept)", "0.025quant"] + fixed_m8["ra_mergedInner Regional", "0.025quant"],
+    fixed_m8["(Intercept)", "0.025quant"] + fixed_m8["ra_mergedOuter Regional & Remote", "0.025quant"]
+  ),
+  Logit_High = c(
+    fixed_m8["(Intercept)", "0.975quant"],
+    fixed_m8["(Intercept)", "0.975quant"] + fixed_m8["ra_mergedInner Regional", "0.975quant"],
+    fixed_m8["(Intercept)", "0.975quant"] + fixed_m8["ra_mergedOuter Regional & Remote", "0.975quant"]
+  )
+) %>%
+  # Back transformation using inv_logit function
+  mutate(
+    `Estimated PAF (%)` = round(inv_logit(Logit_Mean) * 100, 2),
+    Lower_Pct           = round(inv_logit(Logit_Low) * 100, 1),
+    Upper_Pct           = round(inv_logit(Logit_High) * 100, 1),
+    `95% Credible Interval` = paste0("[", Lower_Pct, "%, ", Upper_Pct, "%]")
+  ) %>%
+  select(Region, `Estimated PAF (%)`, `95% Credible Interval`)
+
+# Display the result
+estimated_paf_m8
+
+```
+
+## Multiplicative Model
+
+```{r}
+# Define the formula:
+formula_9 <- combined_paf_add_smooth ~ irsd_quintile_fct + ra_merged + irsd_quintile_fct * ra_merged +
+  f(id_numeric, model = "bym2", graph = adj_graph, scale.model = TRUE)
+
+# Execute the INLA model
+m9 <- inla(formula_9,
+           family = "beta",
+           data = dementia_inla,
+           control.predictor = list(compute = TRUE, link = 1),
+           control.compute = list(dic = TRUE, waic = TRUE, cpo = TRUE))
+
+# OUTPUT SUMMARY
+summary(m9)
+
+```
+
+### Odds Ratio
+
+```{r}
+
+# Extract fixed effects summary
+fixed_effects_m9 <- m9$summary.fixed
+
+# Transformation pipeline with clean labels
+or_table_m9 <- fixed_effects_m9 %>%
+  rownames_to_column(var = "Variable") %>%
+  mutate(
+    Posterior_Beta = round(mean, 2),
+    OR             = round(exp(mean), 2),
+    Lower_CI       = round(exp(`0.025quant`), 2),
+    Upper_CI       = round(exp(`0.975quant`), 2)
+  ) %>%
+  
+  # Clean labels
+  mutate(
+    `Variable Classification` = case_when(
+      Variable == "(Intercept)" ~ "Baseline Reference (Major Cities x Q1)",
+      
+      # Main Effects: Socioeconomic Status
+      Variable == "irsd_quintile_fctQ2" ~ "Socioeconomic Status: Q2",
+      Variable == "irsd_quintile_fctQ3" ~ "Socioeconomic Status: Q3",
+      Variable == "irsd_quintile_fctQ4" ~ "Socioeconomic Status: Q4",
+      Variable == "irsd_quintile_fctQ5" ~ "Socioeconomic Status: Q5 (Least Disadv)",
+      Variable == "irsd_quintile_fctQ5 (Least Disadv)" ~ "Socioeconomic Status: Q5 (Least Disadv)",
+      
+      # Main Effects: Remoteness Area
+      Variable == "ra_mergedInner Regional" ~ "Remoteness Area: Inner Regional",
+      Variable == "ra_mergedOuter Regional & Remote" ~ "Remoteness Area: Outer Regional & Remote",
+      
+      # Interaction Terms: Q2
+      Variable == "irsd_quintile_fctQ2:ra_mergedInner Regional" ~ "Interaction: Q2 x Inner Regional",
+      Variable == "irsd_quintile_fctQ2:ra_mergedOuter Regional & Remote" ~ "Interaction: Q2 x Outer Regional & Remote",
+      
+      # Interaction Terms: Q3
+      Variable == "irsd_quintile_fctQ3:ra_mergedInner Regional" ~ "Interaction: Q3 x Inner Regional",
+      Variable == "irsd_quintile_fctQ3:ra_mergedOuter Regional & Remote" ~ "Interaction: Q3 x Outer Regional & Remote",
+      
+      # Interaction Terms: Q4
+      Variable == "irsd_quintile_fctQ4:ra_mergedInner Regional" ~ "Interaction: Q4 x Inner Regional",
+      Variable == "irsd_quintile_fctQ4:ra_mergedOuter Regional & Remote" ~ "Interaction: Q4 x Outer Regional & Remote",
+      
+      # Interaction Terms: Q5
+      Variable == "irsd_quintile_fctQ5:ra_mergedInner Regional" ~ "Interaction: Q5 x Inner Regional",
+      Variable == "irsd_quintile_fctQ5:ra_mergedOuter Regional & Remote" ~ "Interaction: Q5 x Outer Regional & Remote",
+      Variable == "irsd_quintile_fctQ5 (Least Disadv):ra_mergedInner Regional" ~ "Interaction: Q5 x Inner Regional",
+      Variable == "irsd_quintile_fctQ5 (Least Disadv):ra_mergedOuter Regional & Remote" ~ "Interaction: Q5 x Outer Regional & Remote",
+      
+      TRUE ~ Variable 
+    )
+  ) %>%
+
+  # Final table layout
+  select(
+    `Variable Classification`, 
+    `Posterior Beta` = Posterior_Beta, 
+    OR, 
+    `Lower CI` = Lower_CI, 
+    `Upper CI` = Upper_CI
+  )
+
+# Print result
+or_table_m9
+
+```
+
+### Estimated PAF
+
+```{r}
+
+dementia_inla$fitted_paf_mean  <- m9$summary.fitted.values$mean
+dementia_inla$fitted_paf_lower <- m9$summary.fitted.values$`0.025quant`
+dementia_inla$fitted_paf_upper <- m9$summary.fitted.values$`0.975quant`
+
+paf_estimates_m9 <- dementia_inla %>%
+  group_by(ra_merged, irsd_quintile_fct) %>%
+  summarise(
+    Estimated_PAF_Pct = round(mean(fitted_paf_mean) * 100, 1),
+    Lower_CrI_Pct     = round(mean(fitted_paf_lower) * 100, 1),
+    Upper_CrI_Pct     = round(mean(fitted_paf_upper) * 100, 1),
+    .groups = "drop"
+  ) %>%
+  mutate(
+
+    PAF_with_CrI = paste0(Estimated_PAF_Pct, "% [", 
+                          Lower_CrI_Pct, "%, ", 
+                          Upper_CrI_Pct, "%]")
+  ) %>%
+
+  select(ra_merged, irsd_quintile_fct, PAF_with_CrI)
+
+# result
+paf_estimates_m9
+
+```
+
+## Dementia ASR vs Combined PAF
+
+Proportion for dementia
+
+```{r}
+# Proportion for dementia
+dementia_inla$dementia_prop <- pha_map_smooth$dementia_asr / 100
+
+# Check dementia_ASR summary
+cat('Dementia ASR:\n')
+summary(dementia_inla$dementia_asr)
+cat('Dementia Proportion: \n')
+summary(dementia_inla$dementia_prop)
+
+```
+
+Using dementia_asr where there area 0 in the value will caused the model failed, therefore transformation of the dementia proportion is conducted below:
+
+### Transform Dementia ASR
+
+```{r}
+# Calculate the total number of rows (PHAs) in the dataset
+N_pha <- nrow(dementia_inla)
+
+# Apply Smithson and Verkuilen transformation to squeeze data away from absolute 0 and 1 boundaries
+dementia_inla <- dementia_inla %>%
+  mutate(
+    dementia_prop_trans = (dementia_prop * (N_pha - 1) + 0.5) / N_pha
+  )
+
+# Verify the transformed variable (ensure the minimum value is strictly greater than 0)
+# Check dementia_ASR summary
+cat('Dementia ASR:\n')
+summary(dementia_inla$dementia_asr)
+cat('Dementia Proportion: \n')
+summary(dementia_inla$dementia_prop)
+cat('Dementia Prop Transformation: \n')
+summary(dementia_inla$dementia_prop_trans)
+
+```
+
+### Model Transform
+
+```{r}
+formula_10 <- dementia_prop_trans ~ combined_paf_add_smooth +
+  f(id_numeric, model = "bym2", graph = adj_graph, scale.model = TRUE)
+
+m10 <- inla(formula_10,
+            family = "beta",
+            data = dementia_inla,
+            control.predictor = list(compute = TRUE, link = 1),
+            control.compute = list(dic = TRUE, waic = TRUE, cpo = TRUE))
+
+summary(m10)
+
+```
+
+-   Hypothesis Confirmation: The model confirms a statistically significant, positive association between a geographic area's modifiable risk burden and its age-standardized dementia prevalence.
+
+-   Significance: The 95% Credible Interval (CrI) for PAF coefficient is \[0.651, 1.853\] (with a posterior mean of 1.248, SD = 0.306). Because this interval is entirely above zero, the positive association is highly robust.
+
+-   Direction of Association: Population Health Areas (PHAs) characterized by a higher combined proportion of modifiable dementia risk factors demonstrate a significantly higher prevalence of dementia.
+
+### Odds Ratio
+
+```{r}
+# Extract fixed effects table ftom INLA
+fixed_effects <- m10$summary.fixed
+
+# Calculate Odds Ratio (OR) and 95% Credible Interval
+or_dementia_paf <- data.frame(
+  Variable = rownames(fixed_effects),
+  OR       = exp(fixed_effects$mean),
+  Lower_CI = exp(fixed_effects$`0.025quant`),
+  Upper_CI = exp(fixed_effects$`0.975quant`)
+)
+
+# Round numeric values to 4 decimal places
+or_dementia_paf[-1] <- round(or_dementia_paf[-1], 4)
+
+# Print the table
+print(or_dementia_paf)
+
+```
+
+-   Comparing two distinct PHAs, a hypothetical area with a theoretical maximum modifiable risk factor burden (PAF = 100%) has 3.48 times the odds of experiencing a higher dementia prevalence compared to an area with zero modifiable risk (PAF = 0%).
+
+-   Realistic Scale Translation: On a more epidemiologically realistic scale across Australian communities, every 10% absolute increase in a PHA's combined PAF (e.g., shifting from a total risk burden of 40% to 50%) is associated with a 13.3% significant increase in the odds of having a higher localized dementia prevalence (OR_0.10 = exp(1.248 x 0.10) = 1.133, 95CrI: [1.07, 1.20]).
+
+```{r}
+
+# Extract the correct posterior fixed effects from the converged INLA model 
+fixed_effects <- m10$summary.fixed
+intercept_mu  <- fixed_effects["(Intercept)", "mean"]
+slope_mu      <- fixed_effects["combined_paf_add_smooth", "mean"] #posterior mean coefficient (1.248)
+
+# Extract empirical benchmarks from the independent variable
+min_paf  <- min(dementia_inla$combined_paf_add_smooth, na.rm = TRUE)
+mean_paf <- mean(dementia_inla$combined_paf_add_smooth, na.rm = TRUE)
+max_paf  <- max(dementia_inla$combined_paf_add_smooth, na.rm = TRUE)
+
+
+# Generate the predictive scenarios for the Results and Discussion chapters
+dementia_scenarios <- tibble(
+  Scenario = c("Low Modifiable Risk Area (Minimum PAF)", 
+               "Average Modifiable Risk Area (Mean PAF)", 
+               "High Modifiable Risk Area (Maximum PAF)"),
+  `PAF Risk Level (%)` = round(c(min_paf, mean_paf, max_paf) * 100, 1),
+  `paf_value`   = c(min_paf, mean_paf, max_paf)
+) %>%
+  mutate(
+    # Calculate the Linear Predictor: Log-Odds = Intercept + (Slope * PAF_Value)
+    Linear_Predictor = intercept_mu + (slope_mu * paf_value),
+    
+    # Back-transform from logit scale to proportion, then multiply by 100 for prevalence per 100 population
+    `Predicted Dementia Prevalence (per 100)` = round(inv_logit(Linear_Predictor) * 100, 2)
+  ) %>%
+  select(Scenario, `PAF Risk Level (%)`, 
+         `Predicted Dementia Prevalence (per 100)`)
+
+# Display scenario comparisons table
+print(dementia_scenarios)
+
+```
+
+## Dementia vs Combined PAF (pct) + Centering
+
+```{r}
+
+# Centering the PAF using PAF percentage (cpaf_add_pct) minus national mean 
+dementia_inla <- dementia_inla %>%
+  mutate(cpaf_add_centered = cpaf_add_pct - mean(cpaf_add_pct, na.rm = TRUE))
+
+# Model
+formula_11 <- dementia_prop_trans ~ cpaf_add_centered +
+  f(id_numeric, model = "bym2", graph = adj_graph, scale.model = TRUE)
+
+m11 <- inla(formula_11, 
+            family = "beta", 
+            data = dementia_inla,
+            control.predictor = list(compute = TRUE, link = 1),
+            control.compute = list(dic = TRUE, waic = TRUE, cpo = TRUE))
+
+summary(m11)
+
+```
+
+### Odds Ratio
+
+```{r}
+# Extract fixed effects table ftom INLA
+fe_paf_centered <- m11$summary.fixed
+
+# Calculate Odds Ratio (OR) and 95% Credible Interval
+or_dementia_paf_centered <- data.frame(
+  Variable = rownames(fe_paf_centered),
+  OR       = exp(fe_paf_centered$mean),
+  Lower_CI = exp(fe_paf_centered$`0.025quant`),
+  Upper_CI = exp(fe_paf_centered$`0.975quant`)
+)
+
+# Round numeric values to 4 decimal places
+or_dementia_paf_centered[-1] <- round(or_dementia_paf_centered[-1], 3)
+
+# Print the table
+print(or_dementia_paf_centered)
+
+```
+
+The scatter plot and the spatial BYM2 model (m11) are perfectly consistent. The scatter plot indicates a significant but very weak linear relationship (R = 0.075, p = 0.011), which explains why the line is remarkably flat. This directly mirrors the centered model, where the Odds Ratio is a subtle 1.012 per 1% increase in PAF.
+
+Furthermore, the wide dispersion of data points in the plot justifies why the BYM2 random effect captured a high Phi of 0.90, proving that while the direct global effect of PAF is minor and gradual, the remaining variance is heavily structured by spatial clustering at the PHA level.
+
+**Interpretation:**
+
+A statistically significant positive spatial association was observed between modifiable risk factors and dementia prevalence. For each 1% point increase in the Combined PAF above the national baseline, the odds of dementia prevalence increased by 1.2% (OR=1.012,95% CrI:1.005−1.018).
+
+### Model Interpretation
+
+```{r}
+
+# Automatically extract the posterior means from the INLA model object (m11)
+# m11$summary.fixed contains the fixed effects coefficients
+beta_0 <- m11$summary.fixed["(Intercept)", "mean"]
+beta_1 <- m11$summary.fixed["cpaf_add_centered", "mean"]
+
+# Automatically calculate the exact national mean of the uncentered PAF
+paf_national_mean <- mean(dementia_inla$cpaf_add_pct, na.rm = TRUE)
+
+# Automatically extract the actual distribution metrics from the data
+paf_min  <- min(dementia_inla$cpaf_add_pct, na.rm = TRUE)
+paf_q1   <- quantile(dementia_inla$cpaf_add_pct, probs = 0.25, na.rm = TRUE)
+paf_q3   <- quantile(dementia_inla$cpaf_add_pct, probs = 0.75, na.rm = TRUE)
+paf_max  <- max(dementia_inla$cpaf_add_pct, na.rm = TRUE)
+
+# Construct the scenario dataframe programmatically
+paf_scenarios <- data.frame(
+  Category = c(
+    "Very Low (Min)", 
+    "Low (Q1)", 
+    "National Average (Mean)", 
+    "High (Q3)", 
+    "Very High (Max)"
+  ),
+  paf_actual_pct = c(paf_min, paf_q1, paf_national_mean, paf_q3, paf_max)
+)
+
+# Calculate centered values and back-transform using the Inverse Logit function
+interpretation <- paf_scenarios %>%
+  mutate(
+    # Recalculate centering programmatically for precision
+    paf_centered = paf_actual_pct - paf_national_mean,
+    
+    # Compute the predicted log-odds
+    predicted_log_odds = beta_0 + (beta_1 * paf_centered),
+    
+    # Back-transform from logit scale to original proportion
+    predicted_dementia_prop = 1 / (1 + exp(-predicted_log_odds)),
+    
+    # Convert to percentage and round to 3 decimal places
+    predicted_dementia_pct = round(predicted_dementia_prop * 100, 3),
+    
+    # Clean up the actual PAF column to 3 decimals as well
+    paf_actual_pct = round(paf_actual_pct, 3)
+  )
+
+# Display the results
+print(interpretation %>% select(Category, paf_actual_pct, predicted_dementia_pct))
+
+```
+
+### Plot of Estimated PAF (based on model m11)
+
+```{r}
+# ==============================================================================
+# MARGINAL PREDICTIONS FOR DEMENTIA PREVALENCE (MODEL m11)
+# ==============================================================================
+
+# Extract exact Standard Deviations from the main summary table
+sd_alpha <- m11$summary.fixed["(Intercept)", "sd"]
+sd_beta  <- m11$summary.fixed["cpaf_add_centered", "sd"]
+
+# Calculate variances
+var_alpha <- sd_alpha^2
+var_beta  <- sd_beta^2
+
+# Extract the exact covariance using the internal correlation matrix
+# Correlation = Cov(A,B) / (Sd(A) * Sd(B)) -> Cov(A,B) = Correlation * Sd(A) * Sd(B)
+fixed_corr <- m11$misc$cor.intern[1, 2]
+cov_ab     <- fixed_corr * sd_alpha * sd_beta
+
+# Generate the continuous prediction grid sequence
+prevalence_pred_data <- tibble(
+  Combined_PAF_Pct = seq(30, 60, by = 0.1)
+) %>%
+  mutate(
+    # Replicate centering based exactly on the dataset mean
+    cpaf_add_centered = Combined_PAF_Pct - paf_national_mean,
+    
+    # Expected mean trajectory on the log-odds (link) scale
+    Linear_Pred = beta_0 + (beta_1 * cpaf_add_centered),
+    
+    # Calculate the true Standard Error using properly scaled components
+    Linear_SE = sqrt(var_alpha + (cpaf_add_centered^2 * var_beta) + (2 * cpaf_add_centered * cov_ab)),
+    
+    # Calculate credible bounds on the link scale
+    Linear_Pred_Lo = Linear_Pred - (1.96 * Linear_SE),
+    Linear_Pred_Hi = Linear_Pred + (1.96 * Linear_SE),
+    
+    # Back-transform all metrics safely using existing inv_logit function
+    Predicted_Prevalence = inv_logit(Linear_Pred) * 100,
+    Prev_Lo              = inv_logit(Linear_Pred_Lo) * 100,
+    Prev_Hi              = inv_logit(Linear_Pred_Hi) * 100
+  )
+
+# Define dynamic milestone points for plotting based on the data interpretation
+milestones <- tibble(
+  Combined_PAF_Pct = c(paf_min, paf_max),
+  Predicted_Prevalence = c(
+    interpretation$predicted_dementia_pct[interpretation$Category == "Very Low (Min)"],
+    interpretation$predicted_dementia_pct[interpretation$Category == "Very High (Max)"]
+  ),
+  Label = c(
+    paste0("Lowest Observed Risk\n(PAF = ", 
+           round(paf_min, 2), "%,\nPredicted Dementia Prev = ", 
+           round(interpretation$predicted_dementia_pct[interpretation$Category == "Very Low (Min)"], 2), "%)"),
+    paste0("Highest Observed Risk\n(PAF = ", 
+           round(paf_max, 2), "%,\nPredicted Dementia Prev = ", 
+           round(interpretation$predicted_dementia_pct[interpretation$Category == "Very High (Max)"], 2), "%)")
+  )
+)
+```
+
+```{r}
+# ==============================================================================
+# MAIN PLOT: MARGINAL PREDICTIONS
+# ==============================================================================
+dementia_prev_plot <- ggplot(prevalence_pred_data, 
+                             aes(x = Combined_PAF_Pct, 
+                                 y = Predicted_Prevalence)) +
+  # Shaded 95% Bayesian Credible Interval
+  geom_ribbon(aes(ymin = Prev_Lo, 
+                  ymax = Prev_Hi),
+              fill = "#3498db", 
+              alpha = 0.15) +
+  
+  # Continuous expectation curve
+  geom_line(color = "#2980b9", linewidth = 1.2) +
+  
+  # Empirical Milestone indicators (Min and Max Observed Risk)
+  geom_point(data = milestones, 
+             aes(x = Combined_PAF_Pct, 
+                 y = Predicted_Prevalence), 
+             color = "#d35400", 
+             size = 3, shape = 16) +
+  
+  # Clean, non-overlapping milestone text labels
+  geom_text_repel(data = milestones,
+                  aes(x = Combined_PAF_Pct, 
+                      y = Predicted_Prevalence, 
+                      label = Label),
+                  size = 3, fontface = "bold", color = "#d35400",
+                  box.padding = 0.6, point.padding = 0.4,
+                  segment.color = "grey50", segment.size = 0.4,
+                  nudge_y = c(-0.04, 0.04)) +  
+  
+  # Vertical line indicator marking the exact National Mean
+  geom_vline(xintercept = paf_national_mean, 
+             linetype = "dashed", 
+             color = "gray40") +
+  annotate("text", 
+           x = paf_national_mean + 0.7, 
+           y = min(prevalence_pred_data$Prev_Lo) + 0.05, 
+           label = paste0("National Average\n(PAF = ", 
+                          round(paf_national_mean, 2), "%)"), 
+           color = "gray30", hjust = 0, size = 3) +
+  
+  # Graph configuration and styling
+  theme_minimal(base_size = 13) +
+  labs(
+    title = "Predicted Dementia Prevalence by Modifiable Risk Burden",
+    subtitle = "Continuous projection with 95% Credible Intervals",
+    x = NULL, 
+    y = "Predicted Dementia Prevalence") +
+  theme(
+    plot.title = element_text(face = "bold", hjust = 0.5),
+    plot.subtitle = element_text(hjust = 0.5, 
+                                 face = "italic", 
+                                 color = "gray30"),
+    panel.grid.minor = element_blank(),
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank())
+
+# ==============================================================================
+# SUPPORTING BOXPLOT
+# ==============================================================================
+paf_box_plot <- ggplot(dementia_inla, 
+                       aes(x = cpaf_add_pct, y = "")) +
+  geom_boxplot(fill = "#bdc3c7", color = "#2c3e50", 
+               alpha = 0.7, outlier.size = 1, 
+               outlier.alpha = 0.4) +
+  theme_minimal(base_size = 13) +
+  labs(
+    x = "Combined PAF (%)",
+    y = NULL,
+    caption = "Note: Values represent age-standardised prevalence projections.\nPopulation denominator is restricted to individuals aged 15 years and over."
+  ) +
+  theme(
+    panel.grid.major.y = element_blank(),
+    panel.grid.minor = element_blank(),
+    plot.caption = element_text(size = 8, face = "italic", 
+                                color = "gray40", hjust = 1, 
+                                margin = margin(t = 12)),
+    axis.text.y = element_blank(),
+    axis.ticks.y = element_blank(),
+    plot.margin = margin(t = -12, r = 35, b = 5, l = 35)
+  ) +
+  coord_cartesian(xlim = c(30, 60))
+
+# ==============================================================================
+# COMBINE BOTH PLOTS USING PATCHWORK
+# ==============================================================================
+predict_dementia_prev <- dementia_prev_plot / paf_box_plot + 
+  plot_layout(heights = c(5, 1))
+
+print(predict_dementia_prev)
+```
+
+```{r}
+ggsave(filename = here("Analysis Plots", "predicted_dementia_prevalence.png"),
+       plot = predict_dementia_prev,
+       dpi = 300,
+       width = 9,
+       height = 6,
+       units = "in",
+       bg = "white")
+```
+
+## Dementia vs Combined PAF Category (%)
+
+```{r}
+
+# ADD CATEGORICAL RISK GROUPS TO EXISTING DATASET
+# Divide the combined PAF into 5 risk categories (Risk Levels) 
+dementia_inla <- dementia_inla %>%
+  mutate(
+    paf_cat = factor(
+      ntile(cpaf_add_pct, 5), # Swapped to the percentage-scale column
+      levels = 1:5,
+      labels = c(
+        "Very Low Risk",
+        "Low Risk",
+        "Moderate Risk",
+        "High Risk",
+        "Very High Risk")))
+```
+
+Check the categories:
+
+```{r}
+# Calculate the exact minimum and maximum PAF percentage range for each category
+paf_range_summary <- dementia_inla %>%
+  group_by(paf_cat) %>%
+  summarise(
+    Count_of_PHAs = n(),
+    Min_PAF_Pct   = round(min(cpaf_add_pct, na.rm = TRUE), 2),
+    Max_PAF_Pct   = round(max(cpaf_add_pct, na.rm = TRUE), 2)
+  ) %>%
+  ungroup()
+
+# Print the resulting table 
+paf_range_summary
+
+```
+
+```{r}
+
+# RUN CATEGORICAL SPATIAL BYM2 MODEL
+
+# Define formula: Q1 automatically acts as the baseline reference group
+formula_12 <- dementia_prop_trans ~ paf_cat + 
+               f(id_numeric, model = "bym2", graph = adj_graph, scale.model = TRUE)
+
+# Execute the R-INLA model using the Beta family distribution
+m12 <- inla(formula_12, 
+            family = "beta", 
+            data = dementia_inla,
+            control.predictor = list(compute = TRUE, link = 1),
+            control.compute = list(dic = TRUE, waic = TRUE, cpo = TRUE))
+
+# Display full model diagnostics and fixed effects summaries
+summary(m12)
+
+```
+
+The continuous model m11 shows the smooth, steady global trend (1.2% increase per 1% point), while this categorical model m12 uncovers that the real-world impact is heavily driven by the extreme risk disparity in the top 20% of Australian communities (Q5).
+
+### Odds Ratio
+
+```{r}
+# Extract raw fixed effects summary table
+fe_paf_cat <- m12$summary.fixed
+
+# Calculate Odds Ratios (OR) and exponentiate credible intervals
+or_dementia_cat <- data.frame(
+  Variable = rownames(fe_paf_cat),
+  OR       = round(exp(fe_paf_cat$mean), 3),
+  Lower_CI = round(exp(fe_paf_cat$`0.025quant`), 3),
+  Upper_CI = round(exp(fe_paf_cat$`0.975quant`), 3)
+)
+
+# Round numeric values to 4 decimal places
+or_dementia_cat[-1] <- round(or_dementia_cat[-1], 3)
+
+# Print clean structured outputs
+print(or_dementia_cat)
+
+```
+
+When modeling Combined PAF categorically across risk quintiles, the spatial BYM2 model revealed that: - The baseline dementia prevalence among the lowest-risk areas (Quintile 1) was 0.86% (β = -4.750, 95% CrI: -4.801 to -4.699).
+
+-   A non-linear threshold effect was observed across the mid-tier risk categories. While areas in Quintile 2 (OR = 1.09, 95% CrI: 1.03 - 1.17) and Quintile 3 (OR = 1.07, 95% CrI: 1.0009 - 1.15) displayed marginally higher odds of dementia relative to Quintile 1, the association plateaued and attenuated in Quintile 4 (OR = 1.06, 95% CrI: 0.99 - 1.14), failing to achieve statistical significance.
+
+-   The most profound and distinct escalation in burden was concentrated in the highest-risk tier. Population Health Areas falling within Quintile 5 exhibited a highly significant 16.2% increase in the odds of self-reported dementia prevalence compared to the lowest-risk baseline areas (OR = 1.16, 95% CrI: 1.08 - 1.25).
+
+-   This substantial jump underscores that public health interventions targeting modifiable risks may yield the highest impact if prioritized heavily in these top-tier critical risk clusters.
+
+### Boxplot of Dementia Prop vs PAF Category
+
+```{r}
+# Generate boxplot comparing raw Dementia ASR per 100 across the 5 risk tiers
+dementia_boxplot <- ggplot(dementia_inla, 
+                           aes(x = paf_cat, 
+                               y = dementia_asr, fill = paf_cat)) +
+  geom_boxplot(alpha = 0.75, 
+               outlier.colour = "grey35", 
+               outlier.size = 1.2) +
+  
+  # Apply a sequential color scheme signaling increasing risk intensity
+  scale_fill_brewer(palette = "YlOrRd") + 
+  
+  # Clear thematic titles and axis labels
+  labs(
+    title = "Dementia Prevalence Across 5 Combined PAF Risk Categories",
+    subtitle = "Analysis at the Population Health Area (PHA) Level in Australia",
+    x = "Combined PAF Risk Categories",
+    y = "Dementia ASR per 100",
+    fill = "Risk Tier"
+  ) +
+  
+  # Apply minimalist presentation theme
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold", 
+                              size = 13, 
+                              margin = margin(b = 5)),
+    plot.subtitle = element_text(size = 10, 
+                                 color = "grey30", 
+                                 margin = margin(b = 15)),
+    axis.title = element_text(face = "bold", 
+                              size = 10),
+    axis.text = element_text(size = 9),
+    panel.grid.minor = element_blank(),
+    legend.position = "none")
+
+# Render plot to view window
+print(dementia_boxplot)
+
+```
+
+The boxplot visualizes a modest, non-linear progression of observed dementia rates across the risk categories. While median prevalence in Quintile 5 (Highest Risk) is distinctly elevated compared to Quintile 1 (Lowest Risk), the middle tiers (Q2 through Q4) exhibit heavily overlapping distributions. This widespread dispersion of individual PHA data points across all groups highlights that while a subtle upward global trend exists, there is significant remaining variance driving the strong spatial clustering detected by our BYM2 model rather than a simple linear deterministic relationship based solely on PAF
+
+## Residuals of the Model (m11)
+
+```{r}
+
+# EXTRACT RESIDUALS DIRECTLY INTO THE EXISTING PHA_MAP_SMOOTH
+dementia_inla$fitted_prevalence <- m11$summary.fitted.values$mean
+dementia_inla$spatial_residual  <- m11$summary.random$id_numeric$mean[1:nrow(pha_map_smooth)]
+
+```
+
+### Residual Boxplot
+
+Remoteness 4 categories:
+
+```{r}
+
+# Store the plot into object: plot_residual
+plot_residual <- ggplot(dementia_inla %>% 
+                          st_drop_geometry() %>% 
+                          filter(!is.na(ra_name)), 
+                        aes(x = ra_name, 
+                            y = spatial_residual, 
+                            fill = ra_name)) +
+  geom_boxplot(outlier.shape = NA, alpha = 0.7) + 
+  geom_jitter(width = 0.1, alpha = 0.3, size = 1) + 
+  scale_fill_brewer(palette = "RdYlBu") +
+  theme_minimal() +
+  theme(
+    legend.position = "none") + 
+  labs(title = "Model Residuals (Unexplained Risk) Across Remoteness Areas",
+       subtitle = "Testing the Healthcare Attraction & Migration Hypothesis (Model m11)",
+       x = "Remoteness Classification",
+       y = "Spatial Residuals",
+       caption = "Note: Values > 0 indicate higher dementia prevalence than expected based solely on PAF.") 
+
+# Display the plot
+plot_residual
+```
+
+Remoteness merged (3 categories)
+
+```{r}
+# Store the plot into object: plot_residual
+plot_res_merged <- ggplot(dementia_inla %>%
+                               st_drop_geometry() %>% 
+                               filter(!is.na(ra_merged)), 
+                             aes(x = ra_merged, 
+                                 y = spatial_residual, 
+                                 fill = ra_merged)) +
+  geom_boxplot(outlier.shape = NA, alpha = 0.7) + 
+  geom_jitter(width = 0.1, alpha = 0.3, size = 1) + 
+  scale_fill_brewer(palette = "RdYlBu") +
+  theme_minimal() +
+  theme(
+    legend.position = "none") + 
+  labs(title = "Model Residuals (Unexplained Risk) Across Remoteness Categories",
+       x = "Remoteness Classification",
+       y = "Spatial Residuals",
+       caption = "Note: Values > 0 indicate higher dementia prevalence than expected based solely on PAF.") 
+
+# Display the plot
+plot_res_merged
+
+```
+
+```{r}
+# Save the plot
+
+ggsave(filename = here("Analysis Plots", "residual_vs_remoteness.png"),
+       plot = plot_res_merged,
+       dpi = 300,
+       width = 9,
+       height = 6,
+       units = "in",
+       bg = "white")
+```
+
+### Residual Map
+
+```{r}
+
+# DIRECT ATTRIBUTE TRANSFER INTO THE EXISTING PHA_MAP_FINAL
+
+# Mutating the original master map directly to prevent duplicate objects.
+# Excluded rows will safely maintain NA values for the model outputs.
+
+pha_map_final <- pha_map_final %>%
+  left_join(dementia_inla %>% 
+              st_drop_geometry() %>% 
+              select(pha_code, ra_merged, 
+                     fitted_prevalence, spatial_residual),
+            by = "pha_code")
+```
+
+### Residual Inset Maps
+
+```{r}
+# ============================================================================
+# DEFINE RESIDUAL COLOR PALETTE
+# ============================================================================
+residual_palette <- scale_fill_gradientn(
+  colors = c("#0044ff", "#77ccff", "#ffffff", "#ff8877", "#dd0000"),
+  values = scales::rescale(c(-0.22, -0.06, 0, 0.06, 0.22)),        
+  limits = c(-0.22, 0.22),
+  oob = scales::squish,
+  na.value = "grey95", 
+  name = "Spatial\nResidual"
+)
+
+options(ggrepel.max.overlaps = Inf)
+
+# ============================================================================
+# DEFINE CAPITAL CITY BOUNDING BOXES 
+# ============================================================================
+bbox_darwin    <- c(xmin = 130.8, xmax = 131.05, ymin = -12.6, ymax = -12.3)
+bbox_perth     <- c(xmin = 115.5, xmax = 116.2, ymin = -32.5, ymax = -31.6)
+bbox_adelaide  <- c(xmin = 138.4, xmax = 138.8, ymin = -35.2, ymax = -34.7)
+bbox_brisbane  <- c(xmin = 152.7, xmax = 153.5, ymin = -27.7, ymax = -27.2)
+bbox_sydney    <- c(xmin = 150.5, xmax = 151.4, ymin = -34.1, ymax = -33.5)
+bbox_melbourne <- c(xmin = 144.5, xmax = 145.5, ymin = -38.3, ymax = -37.5)
+bbox_hobart    <- c(xmin = 147.1, xmax = 147.5, ymin = -43.0, ymax = -42.7)
+
+# ============================================================================
+# GENERATE INSET MAPS
+# ============================================================================
+p_inset_darwin <- plot_risk_factor_spatial(
+  data = pha_map_final, 
+  fill_var = "spatial_residual", 
+  fill_scale_custom = residual_palette,
+  target_bbox = bbox_darwin, 
+  title_inset = "Greater Darwin", 
+  show_legend = FALSE) + 
+  
+  geom_sf(color = "grey30", 
+          linewidth = 0.08, 
+          alpha = 0) +
+  coord_sf(xlim = c(bbox_darwin["xmin"], bbox_darwin["xmax"]), 
+           ylim = c(bbox_darwin["ymin"], bbox_darwin["ymax"]), 
+           expand = FALSE)
+
+p_inset_perth <- plot_risk_factor_spatial(
+  data = pha_map_final, 
+  fill_var = "spatial_residual", 
+  fill_scale_custom = residual_palette,
+  target_bbox = bbox_perth, 
+  title_inset = "Greater Perth", 
+  show_legend = FALSE) + 
+  
+  geom_sf(color = "grey30", 
+          linewidth = 0.08, 
+          alpha = 0) +
+  coord_sf(xlim = c(bbox_perth["xmin"], bbox_perth["xmax"]), 
+           ylim = c(bbox_perth["ymin"], bbox_perth["ymax"]), 
+           expand = FALSE)
+
+p_inset_adelaide <- plot_risk_factor_spatial(
+  data = pha_map_final, 
+  fill_var = "spatial_residual", 
+  fill_scale_custom = residual_palette,
+  target_bbox = bbox_adelaide, 
+  title_inset = "Greater Adelaide", 
+  show_legend = FALSE) + 
+  
+  geom_sf(color = "grey30", 
+          linewidth = 0.08, 
+          alpha = 0) +
+  coord_sf(xlim = c(bbox_adelaide["xmin"], bbox_adelaide["xmax"]), 
+           ylim = c(bbox_adelaide["ymin"], bbox_adelaide["ymax"]), 
+           expand = FALSE)
+
+p_inset_brisbane <- plot_risk_factor_spatial(
+  data = pha_map_final, 
+  fill_var = "spatial_residual", 
+  fill_scale_custom = residual_palette,
+  target_bbox = bbox_brisbane, 
+  title_inset = "Greater Brisbane", 
+  show_legend = FALSE) + 
+  
+  geom_sf(color = "grey30", 
+          linewidth = 0.08, alpha = 0) +
+  coord_sf(xlim = c(bbox_brisbane["xmin"], bbox_brisbane["xmax"]), 
+           ylim = c(bbox_brisbane["ymin"], bbox_brisbane["ymax"]), 
+           expand = FALSE)
+
+p_inset_sydney <- plot_risk_factor_spatial(
+  data = pha_map_final, 
+  fill_var = "spatial_residual", 
+  fill_scale_custom = residual_palette,
+  target_bbox = bbox_sydney, 
+  title_inset = "Greater Sydney", 
+  show_legend = FALSE) + 
+  
+  geom_sf(color = "grey30", 
+          linewidth = 0.08, 
+          alpha = 0) +
+  coord_sf(xlim = c(bbox_sydney["xmin"], bbox_sydney["xmax"]), 
+           ylim = c(bbox_sydney["ymin"], bbox_sydney["ymax"]), 
+           expand = FALSE)
+
+p_inset_melbourne <- plot_risk_factor_spatial(
+  data = pha_map_final, 
+  fill_var = "spatial_residual", 
+  fill_scale_custom = residual_palette,
+  target_bbox = bbox_melbourne, 
+  title_inset = "Greater Melbourne", 
+  show_legend = FALSE) + 
+  
+  geom_sf(color = "grey30", 
+          linewidth = 0.08, 
+          alpha = 0) +
+  coord_sf(xlim = c(bbox_melbourne["xmin"], bbox_melbourne["xmax"]), 
+           ylim = c(bbox_melbourne["ymin"], bbox_melbourne["ymax"]), 
+           expand = FALSE)
+
+p_inset_hobart <- plot_risk_factor_spatial(
+  data = pha_map_final, 
+  fill_var = "spatial_residual", 
+  fill_scale_custom = residual_palette,
+  target_bbox = bbox_hobart, 
+  title_inset = "Greater Hobart", 
+  show_legend = FALSE) + 
+  
+  geom_sf(color = "grey30", 
+          linewidth = 0.08, 
+          alpha = 0) +
+  coord_sf(xlim = c(bbox_hobart["xmin"], bbox_hobart["xmax"]), 
+           ylim = c(bbox_hobart["ymin"], bbox_hobart["ymax"]), 
+           expand = FALSE)
+
+# ============================================================================
+# GENERATE MAIN MAP WITH ANNOTATED BOUNDING BOXES
+# ============================================================================
+p_main_residual <- plot_risk_factor_spatial(
+  data = pha_map_final, 
+  fill_var = "spatial_residual",
+  fill_scale_custom = residual_palette, 
+  target_bbox = NULL, 
+  show_legend = TRUE
+) +
+  geom_sf(color = "grey30", linewidth = 0.05, alpha = 0) + 
+  
+  # Bounding Box Indicator Boxes
+  annotate("rect", xmin = bbox_darwin["xmin"], 
+           xmax = bbox_darwin["xmax"], 
+           ymin = bbox_darwin["ymin"], 
+           ymax = bbox_darwin["ymax"], 
+           fill = NA, color = "red", linewidth = 0.6) +
+  
+  annotate("rect", xmin = bbox_perth["xmin"], 
+           xmax = bbox_perth["xmax"], 
+           ymin = bbox_perth["ymin"], 
+           ymax = bbox_perth["ymax"], 
+           fill = NA, color = "red", linewidth = 0.6) +
+  
+  annotate("rect", xmin = bbox_adelaide["xmin"], 
+           xmax = bbox_adelaide["xmax"], 
+           ymin = bbox_adelaide["ymin"], 
+           ymax = bbox_adelaide["ymax"], 
+           fill = NA, color = "red", linewidth = 0.6) +
+  
+  annotate("rect", xmin = bbox_brisbane["xmin"], 
+           xmax = bbox_brisbane["xmax"], 
+           ymin = bbox_brisbane["ymin"], 
+           ymax = bbox_brisbane["ymax"], 
+           fill = NA, color = "red", linewidth = 0.6) +
+  
+  annotate("rect", xmin = bbox_sydney["xmin"], 
+           xmax = bbox_sydney["xmax"], ymin = 
+             bbox_sydney["ymin"], 
+           ymax = bbox_sydney["ymax"], 
+           fill = NA, color = "red", linewidth = 0.6) +
+  
+  annotate("rect", xmin = bbox_melbourne["xmin"], 
+           xmax = bbox_melbourne["xmax"], 
+           ymin = bbox_melbourne["ymin"], 
+           ymax = bbox_melbourne["ymax"], 
+           fill = NA, color = "red", linewidth = 0.6) +
+  
+  annotate("rect", xmin = bbox_hobart["xmin"], 
+           xmax = bbox_hobart["xmax"], 
+           ymin = bbox_hobart["ymin"], 
+           ymax = bbox_hobart["ymax"], 
+           fill = NA, color = "red", linewidth = 0.6) +
+  
+  theme(
+    legend.position = "right",
+    legend.title = element_text(size = 9, face = "bold"),
+    legend.text = element_text(size = 8),
+    plot.title = element_text(size = 14, face = "bold", 
+                              hjust = 0.5, vjust = 1)
+  ) +
+  labs(
+    title = "Spatial Random Effects Residuals",
+    fill = "Spatial\nResidual"
+  )
+
+# ============================================================================
+# ASSEMBLY VIA COWPLOT
+# ============================================================================
+final_residual_map <- ggdraw() +
+  # 1. Balanced Center Focus for Main Map Layout
+  draw_plot(p_main_residual,    x = 0.17, y = 0.05, width = 0.63, height = 0.90) +
+  
+  # 2. Left Column (Darwin, Perth, Adelaide Stack)
+  draw_plot(p_inset_darwin,     x = 0.01, y = 0.65, width = 0.15, height = 0.26) +
+  draw_plot(p_inset_perth,      x = 0.01, y = 0.37, width = 0.15, height = 0.26) +
+  draw_plot(p_inset_adelaide,   x = 0.01, y = 0.09, width = 0.15, height = 0.26) +
+  
+  # 3. Right Column (Brisbane, Sydney, Melbourne, Hobart Stack)
+  draw_plot(p_inset_brisbane,   x = 0.83, y = 0.71, width = 0.16, height = 0.22) +
+  draw_plot(p_inset_sydney,     x = 0.83, y = 0.49, width = 0.16, height = 0.22) +
+  draw_plot(p_inset_melbourne,  x = 0.83, y = 0.27, width = 0.16, height = 0.22) +
+  draw_plot(p_inset_hobart,     x = 0.83, y = 0.05, width = 0.16, height = 0.22)
+
+# Display Canvas Result
+print(final_residual_map)
+
+```
+
+### Save Residual Inset Maps
+
+```{r}
+
+# Export residual maps
+save_risk_factor_map(
+  main_plot     = p_main_residual,     
+  inset_plot    = NULL,                
+  combined_plot = final_residual_map,  
+  state_name    = "AUS",               
+  type          = "INLA_Output",       
+  var_name      = "spatial_residual",  
+  base_folder   = here("Combined PAF Maps", "Residual Maps")   
+)
+```
+
+### Residual Maps per State
+
+```{r}
+
+# DEFINE UNIFIED RESIDUAL COLOR PALETTE 
+residual_fill_scale <- tm_scale_continuous(
+  values = c("#0044ff", "#77ccff", "#ffffff", "#ff8877", "#dd0000"),
+  midpoint = 0,
+  limits = c(-0.22, 0.22),
+  value.na = "grey95",
+  label.na = "Missing",
+  outliers.trunc = c(TRUE, TRUE))
+
+# BUILD FACETED RESIDUAL MAP VIA TMAP
+tmap_mode("plot") 
+
+tmap_options(component.autoscale = FALSE)
+
+faceted_residual <- tm_shape(pha_map_final) +
+  tm_polygons(
+    fill = "spatial_residual", 
+    fill.scale = residual_fill_scale,
+    fill.legend = tm_legend(
+      title = "Spatial\nResidual",
+      title.fontface = "bold",
+      title.size = 0.9,
+      text.size = 0.8),
+    col = "grey95",          
+    lwd = 0.15) +  
+  
+  # Global title
+  tm_title(
+    text = "Spatial Random Effects Residuals (Model m11) by State",
+    size = 1.2,
+    fontface = "bold"
+  ) +
+  
+  # Generate facets:
+  tm_facets(
+    by = "state",            
+    free.coords = TRUE,    
+    ncol = 4) +
+  
+  # Layout Settings
+  tm_layout(legend.outside = TRUE,
+            legend.outside.position = "right",
+            panel.label.size = 1.0,
+            panel.label.fontface = "bold",
+            frame = TRUE, 
+            frame.lwd = 1,
+            panel.margins = 0.05)
+
+# RENDER THE MAP
+print(faceted_residual)
+
+# Reset the tmap option to default
+tmap_options_reset()
+
+```
+
+Save Residual Maps by State
+
+```{r}
+tmap_mode("plot")
+
+# Save map
+tmap_save(
+  tm = faceted_residual,
+  filename = here("Combined PAF Maps", 
+                  "Residual Maps", "Residual Maps by State.png"), 
+  width = 10,
+  height = 7,
+  dpi = 300,
+  asp = 0
+)
+```
+
+## Model Comparison
+
+Function:
+
+```{r}
+
+# Function to extract performance metrics from an INLA model object
+extract_inla_metrics <- function(model_obj, model_name) {
+  
+  # Extract spatial hyperparameters safely
+  hyper_summary <- model_obj$summary.hyperpar
+  
+  # Find precision and phi row indices dynamically
+  precision_val <- hyper_summary[grep("precision parameter for the beta", 
+                                      rownames(hyper_summary), 
+                                      ignore.case = TRUE), "mean"]
+  phi_val       <- hyper_summary[grep("Phi for id_numeric", 
+                                      rownames(hyper_summary), 
+                                      ignore.case = TRUE), "mean"]
+  
+  # Combine data into a single data frame row
+  data.frame(
+    Model = model_name,
+    WAIC  = round(model_obj$waic$waic, 2),
+    DIC   = round(model_obj$dic$dic, 2),
+    `Log-Likelihood`  = round(model_obj$mlik[1,1], 2),
+    `Beta Precision`  = round(precision_val, 2),
+    `Spatial Phi (Fraction)` = round(phi_val, 4),
+    check.names = FALSE
+  )
+}
+
+```
+
+### Table Comparison
+
+```{r}
+# Compile metrics from models
+model_comparison <- rbind(
+  extract_inla_metrics(m1, "M1: PAF ~ Remoteness (4 categories)"),
+  extract_inla_metrics(m8, "M8: PAF ~ RA merged (3 cat)"),
+  extract_inla_metrics(m2, "M2: PAF ~ IRSD Quintiles"),
+  extract_inla_metrics(m3, "M3: PAF ~ IRSD Deciles"),
+  extract_inla_metrics(m5, "M5: PAF ~ IRSD Quintiles * RA merged (3 cat)"),
+  extract_inla_metrics(m7, "M7: PAF ~ IRSD Quintiles + RA merged (3 cat)"),
+  extract_inla_metrics(m9, "M9: PAF ~ IRSD Quintiles + RA merged + IRSD * RA"),
+  extract_inla_metrics(m10, "M10: Dementia ~ Combined PAF (prop)"),
+  extract_inla_metrics(m11, "M11: Dementia ~ Combined PAF (% - centered)"),
+  extract_inla_metrics(m12, "M12: Dementia ~ Combined PAF (Categories)"))
+
+# Print table
+model_comparison %>%
+  kable(
+    format = "markdown", 
+    caption = "**Goodness-of-Fit and Spatial Hyperparameter Comparison Across Models**"
+  )
+
+```
+
+```{r}
+# Compile metrics from models
+model_comparison2 <- rbind(
+  extract_inla_metrics(m1, "M1: PAF ~ Remoteness (4 categories)"),
+  extract_inla_metrics(m8, "M2: PAF ~ RA merged (3 cat)"),
+  extract_inla_metrics(m2, "M3: PAF ~ IRSD Quintiles"),
+  extract_inla_metrics(m3, "M4: PAF ~ IRSD Deciles"),
+  extract_inla_metrics(m5, "M5: PAF ~ IRSD Quintiles * RA merged (3 cat)"),
+  extract_inla_metrics(m7, "M6: PAF ~ IRSD Quintiles + RA merged (3 cat)"),
+  extract_inla_metrics(m9, "M7: PAF ~ IRSD Quintiles + RA merged + IRSD * RA"),
+  extract_inla_metrics(m11, "M8: Dementia ~ Combined PAF (%)"),
+  extract_inla_metrics(m12, "M9: Dementia ~ Combined PAF (Categories)"))
+
+# Print table
+model_comparison2 %>%
+  kable(
+    format = "markdown", 
+    caption = "**Goodness-of-Fit and Spatial Hyperparameter Comparison Across Models**"
+  )
+
+write_xlsx(model_comparison2, path = "Analysis Plots/model_comparison_summary.xlsx")
+
+```
+
+## Multicollinearity Check for Model m7
+
+```{r}
+
+# Variance Inflation Factor
+vif_check_model <- lm(combined_paf_add_smooth ~ irsd_quintile_fct + ra_merged, 
+                      data = dementia_inla)
+
+# Calculate the VIF
+vif_results <- vif(vif_check_model)
+
+# Print the result
+vif_results
+
+```
+
+## Hotspot Category of Combined PAF
+
+| Cluster Type | Local Value (Area) | Spatial Lag (Neighbors) | Interpretation |
+|------------------|------------------|------------------|------------------|
+| High-High (Hotspot) | \>= Global Mean | \>= Mean Lag | Clusters of high-risk areas. |
+| Low-Low (Coldspot) | \< Global Mean | \< Mean Lag | Clusters of low-risk areas. |
+| High-Low (Outlier) | \>= Global Mean | \< Mean Lag | A high-risk area surrounded by low-risk neighbors. |
+| Low-High (Outlier) | \< Global Mean | \>= Mean Lag | A low-risk area surrounded by high-risk neighbors. |
+| Not Significant | Any | Any | No statistically significant spatial pattern (p \> 0.05) |
+
+```{r}
+
+# ==============================================================================
+# LOCAL MORAN'S I CALCULATION 
+# ==============================================================================
+local_moran <- localmoran(pha_map_smooth$cpaf_add_pct, 
+                          listw = lw, 
+                          zero.policy = TRUE, 
+                          na.action = na.omit)
+
+# Extract Local Moran's index (Ii) and its corresponding p-value
+pha_map_smooth$lisa_i <- local_moran[, "Ii"]
+pha_map_smooth$lisa_p <- local_moran[, "Pr(z != E(Ii))"]
+
+# ==============================================================================
+# STANDARDIZATION & DERIVING SPATIAL LAGS (USING GLOBAL MEAN)
+# ==============================================================================
+# Compute the Global Mean to act as the central anchor for the national baseline
+global_mean <- mean(pha_map_smooth$cpaf_add_pct, 
+                    na.rm = TRUE)
+
+# Calculate the Spatial Lag for each Population Health Area (PHA)
+spatial_lag <- lag.listw(lw, pha_map_smooth$cpaf_add_pct, 
+                         zero.policy = TRUE)
+
+# ==============================================================================
+# LISA CLUSTER CLASSIFICATION (MATHEMATICALLY CORRECTED LOGIC)
+# ==============================================================================
+# Initialize all records to "Not Significant" by default
+pha_map_smooth$lisa_cluster <- "Not Significant"
+
+# Quadrant 1: High-High (Hotspot) -> Local >= Global Mean AND Neighbors >= Global Mean
+pha_map_smooth$lisa_cluster[pha_map_smooth$lisa_p <= 0.05 & 
+                             pha_map_smooth$cpaf_add_pct >= global_mean & 
+                             spatial_lag >= global_mean] <- "High-High (Hotspot)"
+
+# Quadrant 2: Low-Low (Coldspot) -> Local < Global Mean AND Neighbors < Global Mean
+pha_map_smooth$lisa_cluster[pha_map_smooth$lisa_p <= 0.05 & 
+                             pha_map_smooth$cpaf_add_pct < global_mean & 
+                             spatial_lag < global_mean] <- "Low-Low (Coldspot)"
+
+# Quadrant 3: High-Low (Outlier) -> Local >= Global Mean AND Neighbors < Global Mean
+pha_map_smooth$lisa_cluster[pha_map_smooth$lisa_p <= 0.05 & 
+                             pha_map_smooth$cpaf_add_pct >= global_mean & 
+                             spatial_lag < global_mean] <- "High-Low (Outlier)"
+
+# Quadrant 4: Low-High (Outlier) -> Local < Global Mean AND Neighbors >= Global Mean
+pha_map_smooth$lisa_cluster[pha_map_smooth$lisa_p <= 0.05 & 
+                             pha_map_smooth$cpaf_add_pct < global_mean & 
+                             spatial_lag >= global_mean] <- "Low-High (Outlier)"
+
+# ==============================================================================
+# CONVERT TO FACTOR WITH EXPLICIT ORDER FOR MAPPING LEGENDS
+# ==============================================================================
+# Locking factor levels ensures consistent color assignment in tmap or ggplot2
+pha_map_smooth$lisa_cluster <- factor(pha_map_smooth$lisa_cluster, 
+                                      levels = c("Not Significant", 
+                                                 "High-High (Hotspot)", 
+                                                 "Low-Low (Coldspot)",
+                                                 "High-Low (Outlier)", 
+                                                 "Low-High (Outlier)"))
+```
+
+## LISA Maps
+
+```{r}
+
+# ==============================================================================
+# COMPREHENSIVE MASTER JOIN & DATA PREPARATION
+# ==============================================================================
+# Switch tmap to static plotting mode
+tmap_mode("plot")
+
+# Extract the calculated spatial metrics 
+lisa_data_only <- pha_map_smooth %>%
+  st_drop_geometry() %>%
+  select(pha_code, lisa_cluster, lisa_i) %>%
+  mutate(
+    # as.numeric() to make sure that the columns area numeric
+    lisa_i       = as.numeric(lisa_i))
+
+# Master plotting object containing all 1,165 PHAs with clean numeric columns
+pha_map_final <- pha_map_final %>%
+  left_join(lisa_data_only, by = "pha_code")
+
+```
+
+### Spatial Distribution of Additive PAF
+
+```{r}
+
+# ==============================================================================
+# CONTINUOUS SPATIAL DISTRIBUTION OF RAW PAF VALUES
+# ==============================================================================
+# Gradient Map for COmbined PAF (Continue)
+lisa_map_continuous <- tm_shape(pha_map_final) +
+  tm_polygons(col = "grey80", 
+              border.col = "white", lwd = 0.1) + # Background for missing data
+  
+  tm_shape(pha_map_smooth) + 
+  tm_polygons("cpaf_add_pct",
+              title = "Combined PAF (%)",
+              # Using reverse palette 'RdYlBu' (Red-Yellow-Blue) : Red = High
+              palette = "-RdYlBu", 
+              style = "cont",      
+              border.col = "white",
+              lwd = 0.1) +
+  
+  tm_layout(main.title = "Spatial Distribution of Dementia Risk (Continuous)",
+            legend.outside = TRUE,
+            frame = FALSE) +
+  tm_compass(type = "8star", position = c("right", "top"), size = 1.5) +
+  tm_scalebar(position = c("left", "bottom"))
+
+# View the map
+lisa_map_continuous
+
+```
+
+### Continuos LISA Map
+
+```{r}
+# ==============================================================================
+# CONTINUOUS LISA INDEX MAP
+# ==============================================================================
+
+lisa_i_cont <- tm_shape(pha_map_final) +
+  tm_polygons(fill = "grey90", col = "grey60", lwd = 0.1) +
+  
+  tm_shape(pha_map_smooth) + 
+  tm_polygons(
+    fill = "lisa_i", 
+    fill.scale = tm_scale_continuous(values = "-RdBu", midpoint = 0),
+    fill.legend = tm_legend(title = "Local Moran's Index"),
+    col = "grey50",
+    lwd = 0.1
+  ) +
+  
+  tm_layout(
+    main.title = "Strength of Local Spatial Association",
+    main.title.position = "center",
+    legend.outside = TRUE
+  )
+
+lisa_i_cont
+```
+
+### Inset Maps (Cont LISA)
+
+```{r}
+
+# Define custom asymmetric breaks based on the empirical summary statistics
+lisa_breaks <- c(-1.0, -0.5, 0, 0.5, 1.0, 2.0, 4.0, 7.0)
+
+custom_colors <- c(
+  "#5e3c99", "#b2abd2",  # Outlier domain (< 0)
+  "#fff7bc", "#fec44f", "#fe9929", "#ec7014", "#cc4c02" # Clustering domain (> 0)
+)
+
+# ============================================================================
+# EXTRACT SCALE TO OBJECT (FIXED LIMITS & BINS)
+# ============================================================================
+fill_scale_lisa <- scale_fill_stepsn(
+  name   = "Local Moran's Index",
+  colors = custom_colors,
+  breaks = lisa_breaks,
+  values = scales::rescale(lisa_breaks), 
+  limits = c(-1.0, 7.0),
+  oob    = scales::squish,
+  na.value = "grey95"
+)
+
+sf_border_layer <- list(
+  geom_sf(color = "grey30", linewidth = 0.05, alpha = 0)
+)
+
+# ============================================================================
+# GENERATE LISA I INSET MAPS 
+# ============================================================================
+make_lisa_inset <- function(bbox, title) {
+  plot_risk_factor_spatial(
+    data              = pha_map_final, 
+    fill_var          = "lisa_i", 
+    fill_scale_custom = fill_scale_lisa, 
+    target_bbox       = bbox, 
+    title_inset       = title, 
+    show_legend       = FALSE
+  ) + 
+  sf_border_layer +
+  coord_sf(xlim = bbox[c("xmin", "xmax")], 
+           ylim = bbox[c("ymin", "ymax")], 
+           expand = FALSE)
+}
+
+# Generate 8 urban inset objects
+p_inset_darwin_lisa    = make_lisa_inset(bboxes$darwin,    "Greater Darwin")
+p_inset_perth_lisa     = make_lisa_inset(bboxes$perth,     "Greater Perth")
+p_inset_adelaide_lisa  = make_lisa_inset(bboxes$adelaide,  "Greater Adelaide")
+p_inset_brisbane_lisa  = make_lisa_inset(bboxes$brisbane,  "Greater Brisbane")
+p_inset_sydney_lisa    = make_lisa_inset(bboxes$sydney,    "Greater Sydney")
+p_inset_melbourne_lisa = make_lisa_inset(bboxes$melbourne, "Greater Melbourne")
+p_inset_act_lisa       = make_lisa_inset(bboxes$act,       "ACT Territory")
+p_inset_hobart_lisa    = make_lisa_inset(bboxes$hobart,    "Greater Hobart")
+
+# ============================================================================
+# MAIN MAP GENERATION
+# ============================================================================
+p_main_lisa <- plot_risk_factor_spatial(
+  data              = pha_map_final, 
+  fill_var          = "lisa_i", 
+  fill_scale_custom = fill_scale_lisa, 
+  target_bbox       = NULL, 
+  show_legend       = TRUE
+) +
+  sf_border_layer +
+  
+  # Cartographic indicators
+  annotation_north_arrow(
+    location = "tr", which_north = "true",
+    pad_x = unit(0.5, "in"), pad_y = unit(0.5, "in"),
+    style = north_arrow_fancy_orienteering
+  ) +
+  annotation_scale(
+    location = "br", width_hint = 0.2, unit_category = "metric"
+  )
+
+# Append focal urban bounding indicators
+for (city_name in names(bboxes)) {
+  b <- bboxes[[city_name]]
+  p_main_lisa <- p_main_lisa + 
+    annotate("rect", xmin = b["xmin"], xmax = b["xmax"], 
+             ymin = b["ymin"], ymax = b["ymax"], 
+             fill = NA, color = "red", linewidth = 0.6)
+}
+
+# Apply layout themes and force bold centered titles
+p_main_lisa <- p_main_lisa +
+  theme(
+    legend.position   = "right",
+    legend.title      = element_text(size = 9, face = "bold"),
+    legend.text       = element_text(size = 8),
+    legend.key.height = unit(1.2, "cm"),
+    plot.title        = element_text(size = 12, face = "bold", 
+                                     hjust = 0.5, vjust = 1)
+  ) +
+  labs(
+    title = "Spatial Strength of Local Moran's Index (Ii)\nCombined Modifiable Dementia Risk Factors PAF"
+  )
+
+# ============================================================================
+# CANVAS COMPOSITION VIA COWPLOT
+# ============================================================================
+final_lisa_i_cont <- ggdraw() +
+  draw_plot(p_main_lisa,
+            x = 0.16, y = 0.02, 
+            width = 0.66, height = 0.96) +
+  
+  # Left Flank
+  draw_plot(p_inset_darwin_lisa,    
+            x = 0.01, y = 0.68, 
+            width = 0.14, height = 0.26) +
+  draw_plot(p_inset_perth_lisa,     
+            x = 0.01, y = 0.38, 
+            width = 0.14, height = 0.26) +
+  draw_plot(p_inset_adelaide_lisa,  
+            x = 0.01, y = 0.08, 
+            width = 0.14, height = 0.26) +
+  
+  # Right Flank
+  draw_plot(p_inset_brisbane_lisa,  
+            x = 0.84, y = 0.76, 
+            width = 0.15, height = 0.20) +
+  draw_plot(p_inset_sydney_lisa,    
+            x = 0.84, y = 0.55, 
+            width = 0.15, height = 0.20) +
+  draw_plot(p_inset_melbourne_lisa, 
+            x = 0.84, y = 0.34, 
+            width = 0.15, height = 0.20) +
+  draw_plot(p_inset_act_lisa,       
+            x = 0.84, y = 0.15, 
+            width = 0.15, height = 0.17) + 
+  draw_plot(p_inset_hobart_lisa,    
+            x = 0.84, y = 0.01, 
+            width = 0.15, height = 0.13)
+
+# Render the final publication-ready canvas
+print(final_lisa_i_cont)
+```
+
+```{r}
+
+# Save Maps 
+ggsave(
+  filename = here("Cluster Maps", "Inset_Morans_I_Map (cont).png"),
+  plot = final_lisa_i_cont,
+  width = 10,
+  height = 7,
+  dpi = 300,
+  bg = "white")
+```
+
+```{r}
+### Top 10 PHAs with the Strongest Spatial Clustering Intensity (LISA Index)
+
+top_lisa_index <- pha_map_smooth %>%
+  # Modify the text inside the PHA Name to include Cluster and p-value
+  mutate(
+    pha_name = paste0(pha_name, " (", lisa_cluster, ", p=", 
+                      round(lisa_p, 4), ")")
+  ) %>%
+  # Run the ranking function 
+  risk_factors_rank(
+    type = "top",
+    rate_var = "lisa_i", 
+    n_rows = 10
+  )
+
+# Generate the Ranking Table
+risk_factors_rank_table(
+  table_data = top_lisa_index,
+  caption_text = "**Top 10 PHAs by Highest Local Moran's Ii Index (Spatial Clustering Intensity) and Statistical Significance**",
+  metric_label = "Local Moran's Ii"
+)
+```
+
+Interestingly, the top 10 geographical areas with the highest Local Moran’s I values are exclusively characterized as Low-Low clusters (Coldspots), predominantly located in highly advantaged metropolitan areas of New South Wales and Victoria. This indicates that the strongest spatial processes in this model are driven by high spatial homogeneity of low dementia risk factors, creating highly significant and robust protective regional clusters rather than isolated pockets.
+
+### Categorical LISA Map
+
+```{r}
+# ==============================================================================
+# CATEGORICAL LISA CLUSTER MAP (LAYERED APPROACH)
+# ==============================================================================
+
+lisa_map_cat <- tm_shape(pha_map_final) +
+  # Layer 1 (Base Map): Draws all 1,165 Australian PHAs in a solid light grey color
+  tm_polygons(fill = "grey90",
+              col = "grey60",
+              lwd = 0.2) +
+  
+  tm_shape(pha_map_smooth) +
+  # Layer 2 (Analytical Map): Overlays the 1,130 smoothed data rows on top
+  tm_polygons(fill = "lisa_cluster",
+              fill.scale = tm_scale_categorical(
+                values = c("High-High (Hotspot)" = "#d7191c",
+                           "Low-Low (Coldspot)"  = "#2c7bb6",
+                           "High-Low (Outlier)"  = "#fdae61",
+                           "Low-High (Outlier)"  = "#abd9e9",
+                           "Not Significant"     = "white")),
+    fill.legend = tm_legend(title = "LISA Clusters (Combined PAF)"),
+    col = "grey50",
+    lwd = 0.25) +
+  
+  # Layout Settings
+  tm_layout(main.title = "Local Spatial Clustering of Modifiable Dementia Risk Burden (Combined PAF) across Australia",
+            main.title.position = "center",
+            main.title.size = 1.0,
+            legend.outside = TRUE,
+            legend.outside.position = "right",
+            frame = FALSE)
+
+# Render the layered categorical map
+tmap_mode("plot")
+lisa_map_cat
+```
+
+Understanding the Local Moran’s Index (Ii) in the Context of Preventable Dementia Burden
+
+In this analysis, the target metric is the Combined Population Attributable Fraction (PAF), which reflects the estimated percentage of dementia cases that are potentially preventable by modifying known risk factors. Therefore, the Local Moran’s I does not measure raw disease risk, but rather the spatial homogeneity of this preventable burden.
+
+A high positive LISA index (lisa_i) indicates that a Population Health Area (PHA) is part of a statistically significant, uniform spatial neighborhood. This uniformity manifests in two distinct epidemiological patterns:
+
+-   High-High Cluster (Hotspot): A PHA with a high preventable burden (high Combined PAF) surrounded by neighboring PHAs that also exhibit a high preventable burden. These are critical target zones where public health interventions on modifiable risks would yield the highest impact on prevention.
+
+-   Low-Low Cluster (Coldspot): A PHA with a low preventable burden (low Combined PAF) surrounded by neighboring PHAs that also exhibit a low preventable burden. These represent regional baselines where modifiable risk factors are already low, often heavily correlated with high socioeconomic advantage (as seen in the high IRSD scores across Sydney and Melbourne).
+
+Conversely, a negative LISA index reveals spatial anomalies (outliers), where a PHA with a high preventable burden is isolated within a low-burden region (High-Low), or a low-burden PHA is surrounded by high preventable burden areas (Low-High).
+
+```{r}
+
+# SAVE MAP: CATEGORICAL LISA CLUSTER MAP
+
+tmap_mode("plot")
+tmap_save(
+  tm = lisa_map_cat,
+  filename = here("Cluster Maps", "LISA_Cluster_Map.png"), 
+  width = 10,
+  height = 7,
+  dpi = 300,
+  asp = 0
+)
+```
+
+### Inset Map (Categorical)
+
+```{r}
+# ============================================================================
+# SCALE CONFIGURATION (DISCRETE CATEGORICAL LISA PALETTE FOR GGPLOT2)
+# ============================================================================
+fill_scale_lisa_cat <- scale_fill_manual(
+  values = c(
+    "High-High (Hotspot)" = "#d7191c",  
+    "Low-Low (Coldspot)"  = "#2c7bb6",  
+    "High-Low (Outlier)"  = "#fdae61",  
+    "Low-High (Outlier)"  = "#abd9e9",  
+    "Not Significant"     = "white"   
+  ),
+  na.value = "grey95",
+  name = "LISA Clusters\n(Combined PAF)"
+)
+
+# Reusable thin boundary line layer
+sf_border_layer <- list(
+  geom_sf(color = "grey30", linewidth = 0.05, alpha = 0)
+)
+
+# ============================================================================
+# GENERATE LISA CATEGORICAL INSET MAPS (GGPLOT2 FUNCTION ENGINE)
+# ============================================================================
+make_lisa_cat_inset <- function(bbox, title) {
+  plot_risk_factor_spatial(
+    data              = pha_map_final, 
+    fill_var          = "lisa_cluster", 
+    fill_scale_custom = fill_scale_lisa_cat, 
+    target_bbox       = bbox, 
+    title_inset       = title, 
+    show_legend       = FALSE
+  ) + 
+  sf_border_layer +
+  coord_sf(xlim = bbox[c("xmin", "xmax")], 
+           ylim = bbox[c("ymin", "ymax")], 
+           expand = FALSE)
+}
+
+# Generate 8 urban inset objek berbasis ggplot2
+p_inset_darwin_cat    <- make_lisa_cat_inset(bboxes$darwin,    "Greater Darwin")
+p_inset_perth_cat     <- make_lisa_cat_inset(bboxes$perth,     "Greater Perth")
+p_inset_adelaide_cat  <- make_lisa_cat_inset(bboxes$adelaide,  "Greater Adelaide")
+p_inset_brisbane_cat  <- make_lisa_cat_inset(bboxes$brisbane,  "Greater Brisbane")
+p_inset_sydney_cat    <- make_lisa_cat_inset(bboxes$sydney,    "Greater Sydney")
+p_inset_melbourne_cat <- make_lisa_cat_inset(bboxes$melbourne, "Greater Melbourne")
+p_inset_act_cat       <- make_lisa_cat_inset(bboxes$act,       "ACT Territory")
+p_inset_hobart_cat    <- make_lisa_cat_inset(bboxes$hobart,    "Greater Hobart")
+
+# ============================================================================
+# 3. MAIN MAP GENERATION
+# ============================================================================
+p_main_lisa_cat <- plot_risk_factor_spatial(
+  data              = pha_map_final, 
+  fill_var          = "lisa_cluster", 
+  fill_scale_custom = fill_scale_lisa_cat, 
+  target_bbox       = NULL, 
+  show_legend       = TRUE
+) +
+  sf_border_layer +
+  
+  # Spatial component
+  annotation_north_arrow(
+    location = "tr", which_north = "true",
+    pad_x = unit(0.5, "in"), pad_y = unit(0.5, "in"),
+    style = north_arrow_fancy_orienteering
+  ) +
+  annotation_scale(
+    location = "br", width_hint = 0.2, unit_category = "metric"
+  )
+
+# Red box for inset areas
+for (city_name in names(bboxes)) {
+  b <- bboxes[[city_name]]
+  p_main_lisa_cat <- p_main_lisa_cat + 
+    annotate("rect", xmin = b["xmin"], xmax = b["xmax"], 
+             ymin = b["ymin"], ymax = b["ymax"], 
+             fill = NA, color = "red", linewidth = 0.6)
+}
+
+# Layout
+p_main_lisa_cat <- p_main_lisa_cat +
+  theme(
+    legend.position   = "right",
+    legend.title      = element_text(size = 10, face = "bold"),
+    legend.text       = element_text(size = 10),
+    plot.title        = element_text(size = 14, face = "bold", 
+                                     hjust = 0.5, vjust = 1)
+  ) +
+  labs(
+    title = "Local Spatial Clustering of Modifiable Dementia Risk Burden\nCombined Modifiable Risk Factors PAF"
+  ) +
+  guides(fill = guide_legend(title.position = "top", title.hjust = 0.5))
+
+# ============================================================================
+# CANVAS COMPOSITION VIA COWPLOT 
+# ============================================================================
+final_lisa_cat <- ggdraw() +
+  draw_plot(p_main_lisa_cat, 
+            x = 0.16, y = 0.02, 
+            width = 0.66, height = 0.96) +
+  
+  # Left Flank
+  draw_plot(p_inset_darwin_cat,
+            x = 0.01, y = 0.68, 
+            width = 0.14, height = 0.26) +
+  draw_plot(p_inset_perth_cat,     
+            x = 0.01, y = 0.38, 
+            width = 0.14, height = 0.26) +
+  draw_plot(p_inset_adelaide_cat,  
+            x = 0.01, y = 0.08, 
+            width = 0.14, height = 0.26) +
+  
+  # Right Flank
+  draw_plot(p_inset_brisbane_cat,  
+            x = 0.84, y = 0.76, 
+            width = 0.15, height = 0.20) +
+  draw_plot(p_inset_sydney_cat,    
+            x = 0.84, y = 0.55, 
+            width = 0.15, height = 0.20) +
+  draw_plot(p_inset_melbourne_cat, 
+            x = 0.84, y = 0.34, 
+            width = 0.15, height = 0.20) +
+  draw_plot(p_inset_act_cat,       
+            x = 0.84, y = 0.15, 
+            width = 0.15, height = 0.17) + 
+  draw_plot(p_inset_hobart_cat,    
+            x = 0.84, y = 0.01, 
+            width = 0.15, height = 0.13)
+
+# Render output
+print(final_lisa_cat)
+```
+
+Save Inset Maps
+
+```{r}
+# Save the map
+ggsave(
+  filename = here("Cluster Maps", "PAF Cluster_Inset Maps.png"), 
+  plot     = final_lisa_cat, 
+  width    = 15, 
+  height   = 10, 
+  dpi      = 300, 
+  bg       = "white"
+)
+```
+
+### State LISA Map
+
+```{r}
+# ==============================================================================
+# FACETED LISA MAP
+# ==============================================================================
+
+# Clean the factor levels by dropping the explicit "Missing" character string
+pha_map_facet_lisa <- pha_map_final %>%
+  mutate(
+    # Convert factor to character to avoid the type mismatch error
+    lisa_cluster = as.character(lisa_cluster),
+    lisa_cluster = na_if(lisa_cluster, "Missing"),
+    
+    # Reconvert back to factor and reorder levels safely
+    lisa_cluster = factor(lisa_cluster),
+    lisa_cluster = fct_relevel(lisa_cluster, 
+                               "Not Significant", 
+                               "High-High (Hotspot)", 
+                               "Low-Low (Coldspot)", 
+                               "High-Low (Outlier)", 
+                               "Low-High (Outlier)")
+  )
+
+# Build the faceted map using native tmap v4 scale arguments
+faceted_lisa_map <- tm_shape(pha_map_facet_lisa) +
+  tm_polygons(
+    fill = "lisa_cluster", 
+    fill.scale = tm_scale_categorical(
+      values = c("Not Significant"     = "white",
+                 "High-High (Hotspot)" = "#d7191c",
+                 "Low-Low (Coldspot)"  = "#2c7bb6",
+                 "High-Low (Outlier)"  = "#fdae61",
+                 "Low-High (Outlier)"  = "#abd9e9"),
+      value.na = "#D3D3D3", # Assigns light grey to structural NAs
+      label.na = "Missing"  # Enforces a single "Missing" item in the legend
+    ),
+    fill.legend = tm_legend(title = "LISA Clusters"),
+    col = "grey60",
+    lwd = 0.2                          
+  ) + 
+  
+  # Generate facets by state boundaries
+  tm_facets(by = "state", free.coords = TRUE, nrow = 2) +
+  
+  # Layout Settings
+  tm_layout(legend.outside = TRUE,
+            legend.outside.position = "right",
+            panel.label.size = 1.0,
+            panel.label.fontface = "bold",
+            frame = TRUE, 
+            frame.lwd = 1,
+            panel.margins = 0.05)
+
+# Render static plot
+tmap_mode("plot")
+faceted_lisa_map
+```
+
+```{r}
+
+tmap_mode("plot")
+
+# Save as a high-resolution PNG
+tmap_save(
+  tm = faceted_lisa_map,
+  filename = here("Cluster Maps", "Faceted_LISA_Cluster_Map.png"),
+  width = 11,         
+  height = 8,    
+  dpi = 300,          
+  asp = 0            
+)
+```
+
+### Cluster List
+
+```{r}
+
+# CLuster of Combined PAF
+table(pha_map_smooth$lisa_cluster)
+```
+
+**Significant Areas**
+
+```{r}
+
+significant_paf_areas <- pha_map_smooth %>%
+  as.data.frame() %>%
+  filter(lisa_cluster != "Not Significant") %>%
+  select(pha_name, lisa_cluster, 
+         cpaf_add_pct, highest_indiv_PAF, 
+         highest_indiv_PAF_val, lisa_p, 
+         irsd_quintile_fct, ra_name, state) %>%
+  arrange(lisa_cluster, desc(cpaf_add_pct))
+
+head(significant_paf_areas)
+```
+
+### Hotspot Areas
+
+```{r}
+
+# Filter only for High-High (Hotspot) areas
+hotspot_area <- pha_map_smooth %>%
+  as.data.frame() %>%
+  filter(lisa_cluster == "High-High (Hotspot)") %>%
+  select(pha_name, lisa_cluster, 
+         cpaf_add_pct, highest_indiv_PAF, 
+         highest_indiv_PAF_val, lisa_p, 
+         irsd_quintile_fct, ra_name, state) %>%
+  arrange(desc(cpaf_add_pct))
+
+head(hotspot_area)
+```
+
+```{r}
+table(hotspot_area$highest_indiv_PAF)
+table(hotspot_area$irsd_quintile_fct)
+table(hotspot_area$ra_name)
+```
+
+### Coldspot Areas
+
+```{r}
+
+# Filter only for Low-Low (Coldspot) areas
+coldspot_area <- pha_map_smooth %>%
+  as.data.frame() %>%
+  filter(lisa_cluster == "Low-Low (Coldspot)") %>%
+  select(pha_name, lisa_cluster, 
+         cpaf_add_pct, highest_indiv_PAF, 
+         highest_indiv_PAF_val, lisa_p, 
+         irsd_quintile_fct, ra_name, state) %>%
+  arrange(desc(cpaf_add_pct))
+
+head(coldspot_area)
+```
+
+```{r}
+table(coldspot_area$highest_indiv_PAF)
+table(coldspot_area$irsd_quintile_fct)
+table(coldspot_area$ra_name)
+```
+
+### Outlier Areas
+
+```{r}
+# Filter, convert individual PAFs to percentages, and round to 3 decimal places
+outlier_paf_areas <- pha_map_smooth %>%
+  as.data.frame() %>%
+  
+  # Isolate only the two spatial outlier categories
+  filter(lisa_cluster %in% c("High-Low (Outlier)", 
+                             "Low-High (Outlier)")) %>%
+  select(pha_name, lisa_cluster, 
+         lisa_p, cpaf_add_pct, 
+         highest_indiv_PAF, irsd_quintile, 
+         ra_name, state, smoking_smooth_paf, 
+         hbp_smooth_paf, obesity_smooth_paf,
+         physical_inactivity_smooth_paf, alcohol_smooth_paf, 
+         diabetes_smooth_paf, mental_health_smooth_paf,
+         low_edu_smooth_paf, social_iso_smooth_paf) %>%
+  
+  # Handle variables that only need rounding (lisa_p and cpaf_add_pct)
+  mutate(across(c(lisa_p, cpaf_add_pct), ~ round(., 2))) %>%
+  
+  # Convert individual risk factors PAF to percentages (*100) and round to 2 decimal places
+  mutate(across(c(smoking_smooth_paf, hbp_smooth_paf, obesity_smooth_paf, 
+                  physical_inactivity_smooth_paf, alcohol_smooth_paf, 
+                  diabetes_smooth_paf, mental_health_smooth_paf, 
+                  low_edu_smooth_paf, social_iso_smooth_paf), 
+                ~ round(. * 100, 2))) %>%
+  
+  # Arrange by type of outlier, then by the magnitude of the Combined PAF
+  arrange(lisa_cluster, desc(cpaf_add_pct))
+
+# Display the isolated spatial outliers with formatted values
+outlier_paf_areas
+```
+
+```{r}
+
+outlier_paf_ci <- pha_map_smooth %>%
+  as.data.frame() %>%
+  
+  # Isolate only the two spatial outlier categories
+  filter(lisa_cluster %in% c("High-Low (Outlier)", "Low-High (Outlier)")) %>%
+  
+  # Process row by row to easily pair main estimates with their respective CIs
+  rowwise() %>%
+  
+  # Create formatted string columns for the 5 risk factors that have CI
+  mutate(
+    smoking_smooth_paf_str = paste0(round(smoking_smooth_paf * 100, 2), 
+                                    " (", 
+                                    round(smoking_smooth_paf_lower * 100, 2), 
+                                    " - ", 
+                                    round(smoking_smooth_paf_upper * 100, 2), 
+                                    ")"),
+    
+    hbp_smooth_paf_str     = paste0(round(hbp_smooth_paf * 100, 2), 
+                                    " (", 
+                                    round(hbp_smooth_paf_lower * 100, 2), 
+                                    " - ", 
+                                    round(hbp_smooth_paf_upper * 100, 2), 
+                                    ")"),
+    
+    obesity_smooth_paf_str = paste0(round(obesity_smooth_paf * 100, 2), 
+                                    " (", 
+                                    round(obesity_smooth_paf_lower * 100, 2), 
+                                    " - ", 
+                                    round(obesity_smooth_paf_upper * 100, 2), 
+                                    ")"),
+    
+    physical_inactivity_smooth_paf_str = paste0(round(physical_inactivity_smooth_paf * 100, 2)," (", 
+                                                round(physical_inactivity_smooth_paf_lower * 100, 2), " - ", 
+                                                round(physical_inactivity_smooth_paf_upper * 100, 2), ")"),
+    
+    alcohol_smooth_paf_str = paste0(round(alcohol_smooth_paf * 100, 2), 
+                                    " (", 
+                                    round(alcohol_smooth_paf_lower * 100, 2), 
+                                    " - ", 
+                                    round(alcohol_smooth_paf_upper * 100, 2), 
+                                    ")")
+  ) %>%
+  
+  # Convert the remaining 4 risk factors (without CI) to simple percentage strings
+  mutate(
+    diabetes_smooth_paf_str      = as.character(round(diabetes_smooth_paf * 100, 2)),
+    mental_health_smooth_paf_str = as.character(round(mental_health_smooth_paf * 100, 2)),
+    low_edu_smooth_paf_str       = as.character(round(low_edu_smooth_paf * 100, 2)),
+    social_iso_smooth_paf_str    = as.character(round(social_iso_smooth_paf * 100, 2))
+  ) %>%
+  ungroup() %>% # Always ungroup after using rowwise()
+  
+  # Round the global metadata variables
+  mutate(across(c(lisa_p, cpaf_add_pct), ~ round(., 2))) %>%
+  
+  # Select and rename to keep the exact original column names in the final table
+  select(
+    pha_name, lisa_cluster, lisa_p, cpaf_add_pct, highest_indiv_PAF,
+    irsd_quintile, ra_name, state,
+    smoking_smooth_paf             = smoking_smooth_paf_str,
+    hbp_smooth_paf                 = hbp_smooth_paf_str,
+    obesity_smooth_paf             = obesity_smooth_paf_str,
+    physical_inactivity_smooth_paf = physical_inactivity_smooth_paf_str,
+    alcohol_smooth_paf             = alcohol_smooth_paf_str,
+    diabetes_smooth_paf            = diabetes_smooth_paf_str,
+    mental_health_smooth_paf       = mental_health_smooth_paf_str,
+    low_edu_smooth_paf             = low_edu_smooth_paf_str,
+    social_iso_smooth_paf          = social_iso_smooth_paf_str
+  ) %>%
+  
+  # Arrange by type of outlier, then by the magnitude of the Combined PAF
+  arrange(lisa_cluster, desc(cpaf_add_pct))
+
+# Display the final structured data frame
+outlier_paf_ci
+```
+
+Save Outlier Data into excel
+
+```{r}
+write_xlsx(outlier_paf_areas, 
+           path = here("Cluster Maps", "LISA_Spatial_Outliers_Table.xlsx"))
+write_xlsx(outlier_paf_ci, 
+           path = here("Cluster Maps", "Outlier Areas with CI.xlsx"))
+```
+
+### Outliers Neighbors
+
+```{r}
+
+# ==============================================================================
+# INDEXING ROW CONNECTIONS TO MATCH SPATIAL WEIGHT OBJECT (lw)
+# ==============================================================================
+# Add a sequence row number to match the internal structure of 'lw$neighbours'
+pha_map_indexed <- pha_map_smooth %>%
+  mutate(row_id = row_number())
+
+# Create a comprehensive master lookup table containing all metrics & individual PAFs
+pha_master_lookup <- pha_map_indexed %>%
+  st_drop_geometry() %>%
+  select(
+    row_id, 
+    pha_name, 
+    state, 
+    ra_name,         # Included Remoteness Area
+    irsd_quintile,   # Included IRSD Quintile
+    lisa_cluster, 
+    cpaf_add_pct,
+    smoking_smooth_paf, hbp_smooth_paf, obesity_smooth_paf, 
+    physical_inactivity_smooth_paf, alcohol_smooth_paf, 
+    diabetes_smooth_paf, mental_health_smooth_paf, 
+    low_edu_smooth_paf, social_iso_smooth_paf
+  ) %>%
+  
+  # Convert all individual fractions to percentages and round to 2 decimals
+  mutate(across(ends_with("_smooth_paf"), ~ round(. * 100, 2))) %>%
+  mutate(cpaf_add_pct = round(cpaf_add_pct, 2))
+
+# ==============================================================================
+# ISOLATE STRATIFIED FOCAL SPATIAL OUTLIERS
+# ==============================================================================
+focal_outliers <- pha_master_lookup %>%
+  filter(lisa_cluster %in% c("High-Low (Outlier)", "Low-High (Outlier)")) %>%
+  select(
+    row_id, 
+    focal_pha_name = pha_name, 
+    focal_state = state, 
+    focal_ra = ra_name,               # Isolated Remoteness for Focal Area
+    focal_irsd = irsd_quintile,       # Isolated IRSD for Focal Area
+    focal_lisa_cluster = lisa_cluster, 
+    focal_combined_paf = cpaf_add_pct,
+    focal_smoking = smoking_smooth_paf, 
+    focal_hbp = hbp_smooth_paf, 
+    focal_obesity = obesity_smooth_paf, 
+    focal_physical_inactivity = physical_inactivity_smooth_paf, 
+    focal_alcohol = alcohol_smooth_paf, 
+    focal_diabetes = diabetes_smooth_paf, 
+    focal_mental_health = mental_health_smooth_paf, 
+    focal_low_edu = low_edu_smooth_paf, 
+    focal_social_iso = social_iso_smooth_paf
+  )
+
+# ==============================================================================
+# SPATIAL RELATIONSHIP EXTRACTION & SIDE-BY-SIDE COLUMN ORDERING
+# ==============================================================================
+spatial_neighbors_list <- lw$neighbours
+
+outlier_neighbors <- focal_outliers %>%
+  mutate(neighbor_row_id = map(row_id, ~ spatial_neighbors_list[[.x]])) %>%
+  unnest(neighbor_row_id) %>%
+  left_join(
+    pha_master_lookup %>% select(
+      row_id, 
+      neighbor_pha_name = pha_name, 
+      neighbor_state = state, 
+      neighbor_ra = ra_name,  # Isolated Remoteness for Neighboring Area
+      neighbor_irsd = irsd_quintile,  # Isolated IRSD for Neighboring Area
+      neighbor_lisa_cluster = lisa_cluster, 
+      neighbor_combined_paf = cpaf_add_pct,
+      neighbor_smoking = smoking_smooth_paf, 
+      neighbor_hbp = hbp_smooth_paf, 
+      neighbor_obesity = obesity_smooth_paf, 
+      neighbor_physical_inactivity = physical_inactivity_smooth_paf, 
+      neighbor_alcohol = alcohol_smooth_paf, 
+      neighbor_diabetes = diabetes_smooth_paf, 
+      neighbor_mental_health = mental_health_smooth_paf, 
+      neighbor_low_edu = low_edu_smooth_paf, 
+      neighbor_social_iso = social_iso_smooth_paf
+    ), 
+    by = c("neighbor_row_id" = "row_id")
+  ) %>%
+  
+  # Re-order columns with Remoteness and IRSD placed side-by-side
+  select(
+    # General Geography & Global Cluster Info
+    focal_pha_name, focal_state, focal_lisa_cluster, focal_combined_paf,
+    neighbor_pha_name, neighbor_state, neighbor_lisa_cluster, neighbor_combined_paf,
+    
+    # Geographic Context (Remoteness) & Socioeconomic Status (IRSD) Side-by-Side
+    focal_ra, neighbor_ra,
+    focal_irsd, neighbor_irsd,
+    
+    # Smoking Side-by-Side
+    focal_smoking, neighbor_smoking,
+    
+    # High Blood Pressure Side-by-Side
+    focal_hbp, neighbor_hbp,
+    
+    # Obesity Side-by-Side
+    focal_obesity, neighbor_obesity,
+    
+    # Physical Inactivity Side-by-Side
+    focal_physical_inactivity, neighbor_physical_inactivity,
+    
+    # Alcohol Consumption Side-by-Side
+    focal_alcohol, neighbor_alcohol,
+    
+    # Diabetes Side-by-Side
+    focal_diabetes, neighbor_diabetes,
+    
+    # Mental Health Side-by-Side
+    focal_mental_health, neighbor_mental_health,
+    
+    # Low Education Side-by-Side
+    focal_low_edu, neighbor_low_edu,
+    
+    # Social Isolation Side-by-Side
+    focal_social_iso, neighbor_social_iso
+  ) %>%
+  arrange(focal_lisa_cluster, focal_pha_name)
+
+# ==============================================================================
+# EXPORT TO EXCEL
+# ==============================================================================
+writexl::write_xlsx(outlier_neighbors, 
+                    here("Cluster Maps", "LISA_Outlier_Neighbors.xlsx"))
+```
