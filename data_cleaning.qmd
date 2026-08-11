@@ -1,0 +1,1784 @@
+---
+title: "Dementia Analysis: Data Cleaning"
+format: html
+author: Novhita Paembonan
+date: February 2026
+editor: visual
+---
+
+```{r include=FALSE}
+knitr::opts_chunk$set(message = FALSE, warning = FALSE)
+```
+
+## Libraries
+
+```{r libraries, include=TRUE, warning=FALSE}
+
+# Load libraries
+library(readxl)
+library(here)
+library(janitor)
+library(tidyverse)
+library(corrplot)
+library(sf)
+library(tmap)
+library(leaflet)
+```
+
+## Dataset Cleaning
+
+### Dementia Dataset
+
+```{r dementia_dataset}
+
+# Read the dataset
+phidu_data <- read_excel(here("Data", "phidu_data.xlsx"), 
+                         sheet = 1,
+                         na = c("", "NA", "^", "..", "...")) %>%
+  clean_names()
+
+# View the first five rows in the dataset
+head(phidu_data)
+
+colnames(phidu_data)
+```
+
+```{r check_duplicate_for_PHA}
+
+# Checking PHA code duplicate
+duplicate_count <- phidu_data %>%
+  filter(duplicated(pha_code) | duplicated(pha_code, fromLast=TRUE)) %>%
+  nrow()
+
+duplicate_count
+```
+
+### PHA Dataset
+
+Load the PHA Dataset to be used for further analysis
+
+```{r pha_dataset}
+# read the PHA file
+pha_path <- here("Data", "sa2_to_pha.xlsx")
+
+# Read the PHA dataset
+pha_data <- read_excel(pha_path, sheet = 1) %>% 
+  clean_names()
+
+head(pha_data)
+```
+
+```{r pha_count}
+
+# Calculate the number of the PHAs
+pha_count <- pha_data %>%
+  distinct(pha_code, pha_name) %>%
+  nrow()
+
+pha_count
+```
+
+### Checking for missing PHAs
+
+```{r missing_pha}
+
+# Find pha codes in dementia_data that are NOT in pha_data
+missing_pha <- phidu_data %>%
+  anti_join(pha_data, by = "pha_code") %>%
+  select(pha_code, pha_name) %>% # Selecting names to help identify them
+  distinct()
+
+# Print the results
+print(paste("Number of extra/missing PHAs found:", nrow(missing_pha)))
+print(missing_pha)
+```
+
+The missing PHAs are the "unknown" areas in every state which makes the total 1173 (Actual PHA number is 1165)
+
+## PHIDU - Data Overview
+
+```{r}
+str(phidu_data)
+```
+
+```{r}
+# Transform the chr into numeric in both dataset
+phidu_data <- phidu_data %>%
+  mutate(across(matches("_asr$|_number$|_ci_lower$|_ci_upper$"), as.numeric))
+
+dementia_data <- phidu_data %>%
+  mutate(across(matches("_asr$|_number$|_ci_lower$|_ci_upper$"), as.numeric))
+```
+
+## Social Isolation (2021 ABS Cencus) - Data Overview
+
+```{r abs_soc_isolation}
+
+# Read the dataset
+abs_soc_iso <- read_excel(here("Data", "Soc_Isolation_2021 Census.xlsx"), 
+                         sheet = 1,
+                         na = c("", "NA", "^", "..", "...")) %>%
+  clean_names()
+
+# Preview the initial dataset
+head(abs_soc_iso)
+```
+
+### Aggregate to PHA level
+
+```{r}
+
+# Perform a left join to append 'pha_code' and 'pha_name' based on the common 'sa2_name' column
+abs_soc_iso_pha <- abs_soc_iso %>%
+  left_join(pha_data %>% select(sa2_name, pha_code, pha_name), 
+            by = "sa2_name")
+
+## Join Verification and Data Cleaning
+# Identify SA2 regions from social isolation dataset that failed to map to a PHA (resulting in NA values)
+missing_sa2 <- abs_soc_iso_pha %>%
+  filter(is.na(pha_code)) %>%
+  distinct(sa2_name)
+
+print(missing_sa2)
+```
+
+**Notes:** The geographical regions required for this request were at a level where direct survey estimates are not available or their sample errors are too high for the direct survey estimates to be useful. Modelled estimates were provided at the PHA/PHN level. PHAs were developed by PHIDU in consultation with state and territory health agencies and are comprised of a combination of whole Statistical Areas Level 2 (SA2s) (39.7% of PHAs) and aggregates of SA2s with relatively small populations. For further information, refer to Population Health Areas: Overview on PHIDU’s website.
+
+The PHN website states that “PHNs have been established with the key objectives of increasing the efficiency and effectiveness of medical services for patients, particularly those at risk of poor health outcomes, and improving coordination of care to ensure patients receive the right care in the right place at the right time”. ***Modelled estimates for the PHNs of Christmas Island, Cocos (Keeling) Islands, Jervis Bay and Norfolk Island are excluded due to insufficient availability of data.***
+
+*Source: Explanatory Notes Modelled estimates for small areas based on the 2017-18 National Health Survey*
+
+### Social Isolation ASR
+
+```{r}
+
+# Define the ABS 2001 Standard Population Structure and Weights
+std_pop_data <- data.frame(
+  age_group = c("65_69", "70_74", "75_79", "80_84", "85_89", "90_94", "95_99", "100_over"),
+  std_count = c(682513, 638380, 519356, 330050, 180390, 66442, 16106, 2297)
+) %>%
+  mutate(weight = std_count / sum(std_count))
+
+# Extract and Aggregate the Total 65+ Population at the PHA Level
+pha_pop_65 <- abs_soc_iso_pha %>%
+  filter(!is.na(pha_code)) %>%
+  group_by(pha_code) %>%
+  summarise(pop_65_plus = sum(tot_pop_65_plus, na.rm = TRUE), .groups = "drop")
+
+
+# Restructure and Calculate the Final ASR per PHA
+social_iso_stats_final <- abs_soc_iso_pha %>%
+  # Exclude total summary columns to prevent duplication during pivot_longer
+  dplyr::select(pha_code, starts_with("x"), starts_with("pop_"), 
+         -total_soc_iso, -tot_pop_65_plus) %>%
+  pivot_longer(
+    cols = -pha_code,
+    names_to = "full_column_name",
+    values_to = "value"
+  ) %>%
+  mutate(
+    type = ifelse(grepl("^x", full_column_name), "iso_count", "pop_count"),
+    age_group = case_when(
+      grepl("100", full_column_name) ~ "100_over",
+      TRUE ~ str_extract(full_column_name, "\\d+_\\d+")
+    )
+  ) %>%
+  group_by(pha_code, age_group, type) %>%
+  summarise(total_value = sum(value, na.rm = TRUE), .groups = "drop") %>%
+  pivot_wider(names_from = type, values_from = total_value) %>%
+  left_join(std_pop_data, by = "age_group") %>%
+  mutate(
+    age_specific_rate = ifelse(pop_count > 0, (iso_count / pop_count) * 100, 0),
+    weighted_rate = age_specific_rate * weight
+  ) %>%
+  group_by(pha_code) %>%
+  summarise(
+    soc_iso_asr = sum(weighted_rate, na.rm = TRUE),
+    soc_iso_number = sum(iso_count, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  
+  # Append the aggregated total 65+ population back to the dataset
+  left_join(pha_pop_65, by = "pha_code")
+```
+
+### Join to Dementia Data
+
+```{r}
+# Drop pre-existing or duplicate versions of the target metrics if they exist
+dementia_data <- dementia_data %>%
+  select(-any_of(c("soc_iso_asr", "soc_iso_number")))
+
+# Append the final processed social isolation metrics (ASR, count, and population)
+dementia_data <- dementia_data %>%
+  left_join(social_iso_stats_final, by = "pha_code")
+
+# Verify that all expected columns are present
+colnames(dementia_data)
+```
+
+**Crude Social Isolation Rate**
+
+```{r}
+# Aggregate the social isolation values from each SA2 within the same PHA
+
+abs_soc_iso_aggregated <- abs_soc_iso_pha %>%
+  filter(!is.na(pha_code)) %>%
+  group_by(pha_code, pha_name) %>%
+  summarise(abs_total_soc_iso = sum(total_soc_iso, na.rm = TRUE),
+            abs_pop_65_plus   = sum(tot_pop_65_plus, na.rm = TRUE),
+            .groups = "drop")
+```
+
+```{r}
+abs_soc_iso_aggregated <- abs_soc_iso_aggregated %>%
+  mutate(soc_iso_rate = (abs_total_soc_iso / abs_pop_65_plus) * 100)
+
+head(abs_soc_iso_aggregated)
+summary(abs_soc_iso_aggregated$soc_iso_rate)
+```
+
+## Add IRSD to the dataset
+
+#### IRSD Score from PHIDU
+
+Add IRSD score per PHA that available from PHIDU to the dementia dataset
+
+```{r irsd_phidu}
+
+irsd_phidu_path <- here("Data", "phidu_irsd_score.xlsx")
+
+irsd_phidu <- read_excel(irsd_phidu_path, sheet = 1)
+
+head(irsd_phidu)
+
+```
+
+```{r}
+summary(irsd_phidu)
+```
+
+Because irsd_score data type is character, it is mutated into numeric
+
+```{r mutate_irsd_score}
+
+irsd_phidu <- irsd_phidu %>% 
+  mutate(across(c(irsd_score, min_score_sa1, max_score_sa1, aust_rank, census_population), as.numeric))
+
+str(irsd_phidu)
+
+```
+
+Areas with missing IRSD
+
+```{r}
+irsd_phidu %>%
+  filter(is.na(irsd_score) & !is.na(pha_code)) %>% 
+  select(pha_code, pha_name, irsd_score)
+```
+
+Add the irsd score to the dementia dataset
+
+```{r}
+
+# Perform left join based on pha_code
+dementia_data <- dementia_data %>%
+  left_join(irsd_phidu %>% select(pha_code, irsd_score, aust_rank),
+            by="pha_code")
+
+# Check if there is missing IRSD score
+missing_irsd <- dementia_data %>%
+  filter(is.na(irsd_score)) %>%
+  select(pha_code, pha_name)
+
+missing_irsd
+```
+
+### Add Quintiles by Dividing the PHA IRSD Score into 5 groups
+
+```{r quintile}
+
+# Calculate Quintiles using ntile
+dementia_data <- dementia_data %>%
+  mutate(irsd_quintile = ntile(irsd_score, 5))
+
+# Verify the result
+table(dementia_data$irsd_quintile, useNA = "always")
+```
+
+```{r quintile_score_range}
+
+# Check the score range
+dementia_data %>%
+  group_by(irsd_quintile) %>%
+  summarise(min_score = min(irsd_score, na.rm = TRUE),
+            max_score = max(irsd_score, na.rm = TRUE),
+            count = n())
+```
+
+### Add Decile by Dividing the IRSD Score into 10 groups
+
+```{r decile}
+
+# Calculate Deciles using ntile
+dementia_data <- dementia_data %>%
+  mutate(pha_decile = ntile(irsd_score, 10))
+
+# Verify the result
+table(dementia_data$pha_decile, useNA = "always")
+```
+
+```{r decile_score_range}
+
+# Check the score range
+dementia_data %>%
+  group_by(pha_decile) %>%
+  summarise(
+    min_score = min(irsd_score, na.rm = TRUE),
+    max_score = max(irsd_score, na.rm = TRUE),
+    count = n())
+```
+
+## Add Remoteness Area to Dementia Dataset
+
+```{r remoteness_area}
+ra_path <- here("Data", "SA1_RA_2021_AUST.xlsx")
+
+# Read the dataset
+ra_data <- read_excel(ra_path, sheet = 1) %>% 
+  clean_names()
+
+# View the first five rows in the dataset
+head(ra_data)
+
+# Because sa1-code is chr, it is changed as numeric
+ra_data$sa1_code <- as.numeric(ra_data$sa1_code)
+
+```
+
+### SA1 code concordance to SA2
+
+```{r sa1_data}
+sa1_path <- here("Data", "sa1_to_sa2.xlsx")
+
+# Read the dataset
+sa1_data <- read_excel(sa1_path, sheet = 1) %>% 
+  clean_names()
+
+# View the first five rows in the dataset
+head(sa1_data)
+
+# Mutate sa1_code and sa2_code as numeric
+sa1_data <- sa1_data %>%
+  mutate(sa1_code = as.numeric(sa1_code),
+         sa2_code = as.numeric(sa2_code))
+
+# Verify the changes
+str(sa1_data)
+
+```
+
+### Join the sa1_data to ra_data to group the SA1 into SA2 area
+
+```{r grouping_sa1_to_sa2}
+# Merge ra_data with sa1_data based on sa1_code
+ra_with_sa2 <- ra_data %>%
+  left_join(sa1_data %>% select(sa1_code, sa2_code, sa2_name), by = "sa1_code")
+
+# Check for any sa1_codes that do not have a matching sa2_code
+missing_sa2 <- ra_with_sa2 %>%
+  filter(is.na(sa2_code))
+
+# Display the first few rows of the merged dataset
+head(ra_with_sa2)
+```
+
+### Group into PHA Level and Add RA names to Dementia Dataset
+
+The dataset that consists of SA2 names, SA2 code, and remoteness area in ra_with_sa2 dataset is aggregated into PHA level.
+
+```{r grouping_sa1_to_pha}
+
+# Merge ra_with_sa2 with pha_data based on sa2_code
+ra_with_pha <- ra_with_sa2 %>%
+  left_join(pha_data %>% select(sa2_code, pha_code, pha_name), by="sa2_code")
+```
+
+```{r}
+# Check if there is missing data
+missing_pha_ra <- ra_with_pha %>%
+  filter(is.na(pha_code)) %>%
+  distinct(sa2_code, sa2_name)
+
+print(missing_pha_ra)
+```
+
+All the missing SA2 codes and names is not used in PHIDU dataset, therefore it will be ignored.
+
+```{r add_ra_to_dementia}
+
+# Define the order of remoteness (from least remote to most remote)
+# This allows R to understand that 'Very Remote' is "greater" than 'Remote'
+ra_levels <- c("Major Cities of Australia", 
+               "Inner Regional Australia", 
+               "Outer Regional Australia", 
+               "Remote Australia", 
+               "Very Remote Australia")
+
+# Process the lookup table with the Modal Category + Tie-breaker rule
+ra_pha_lookup <- ra_with_pha %>%
+  filter(!is.na(ra_name) & !is.na(pha_code)) %>%
+  mutate(ra_name_fct = factor(ra_name, levels = ra_levels, ordered = TRUE)) %>%
+  # Count occurrences of each RA category within each PHA
+  group_by(pha_code, ra_name, ra_name_fct) %>%
+  tally() %>%
+  # Sort by frequency (n) DESCENDING, then by remoteness level DESCENDING
+  # This puts the most frequent category on top. 
+  # If n is tied, the most remote category comes first.
+  arrange(pha_code, desc(n), desc(ra_name_fct)) %>%
+  # Select only the top row (the winner) for each PHA
+  group_by(pha_code) %>%
+  slice(1) %>%
+  ungroup() %>%
+  select(pha_code, ra_name)
+
+# Join the corrected RA names back to your main dataset
+dementia_data <- dementia_data %>%
+  left_join(ra_pha_lookup, by = "pha_code")
+```
+
+```{r}
+table(dementia_data$ra_name)
+```
+
+Because ra_name is character, it will changed into numeric by making a new category (5 = Major cities, 1= Very remote)
+
+```{r ra_category}
+ra_levels <- c("Very Remote Australia", 
+               "Remote Australia", 
+               "Outer Regional Australia",
+               "Inner Regional Australia",
+               "Major Cities of Australia")
+
+# Convert ra_name to an ordered factor in dementia_final
+dementia_data <- dementia_data %>%
+  mutate(ra_level = as.numeric(factor(ra_name, levels = ra_levels, ordered = TRUE)))
+
+# Verify the result
+table(dementia_data$ra_name, dementia_data$ra_level)
+```
+
+## Add Population
+
+Population from PHIDU Data (Demographic Social Aust, sheet population proportions)
+
+```{r pha_pop_data}
+
+# Excel path
+pop_data <- read_excel(here("Data", "pha_population.xlsx"))
+
+head(pop_data)
+```
+
+Mutate the total population from character into number
+
+```{r}
+pop_data_clean <- pop_data %>%
+  mutate(tot_pop = as.numeric(tot_pop))
+```
+
+Areas with missing population number
+
+```{r}
+pop_data %>% 
+  filter(is.na(as.numeric(tot_pop))) %>% 
+  select(pha_code, pha_name, tot_pop)
+```
+
+```{r}
+# Join population data into dementia_data
+dementia_data <- dementia_data %>%
+  left_join(pop_data_clean, by = c("pha_code", "pha_name"))
+
+# Verify the merged dataset
+head(dementia_data)
+```
+
+## Data Cleaning
+
+### Checking areas with complete data
+
+```{r}
+dementia_data <- dementia_data %>%
+  mutate(available_data = rowSums(!is.na(select(., 
+                                                 ends_with("_asr"), 
+                                                 pha_decile, 
+                                                 irsd_quintile, 
+                                                 irsd_score, 
+                                                 aust_rank, 
+                                                 ra_level))))
+
+# Distribution of each variable per PHA
+table(dementia_data$available_data)
+```
+
+1134 PHAs have complete data and will be retained for analysis.
+
+```{r save_dementia_data}
+# Save the complete dataset
+saveRDS(dementia_data, "dementia_data.rds")
+```
+
+### Drop Areas with NAs
+
+```{r}
+# Check all the columns in the dataset
+na_list <- lapply(dementia_data, function(col_data) {
+  dementia_data$pha_name[is.na(col_data)]
+})
+
+# Clean the NAs
+na_list_cleaned <- na_list[sapply(na_list, length) > 0]
+
+print(na_list_cleaned)
+```
+
+```{r}
+# Checking the areas with NAs
+missing_areas_unique <- unique(dementia_data$pha_name[!complete.cases(dementia_data)])
+
+print(missing_areas_unique)
+
+# Count of missing areas
+length(missing_areas_unique)
+```
+
+### Final Dataset
+
+```{r final_dataset}
+dementia_final <- dementia_data%>%
+  drop_na()
+```
+
+```{r}
+nrow(dementia_final)
+```
+
+### Convert the Decile, Quantile, and ra_name into Factor
+
+```{r}
+dementia_final <- dementia_final %>%
+  ungroup() %>% 
+  mutate(
+    # Quintile & Decile 
+    irsd_quintile_fct = factor(irsd_quintile, 
+                               levels = c(1, 2, 3, 4, 5),
+                               labels = c("Q1 (Most Disadv)", "Q2", "Q3", "Q4", "Q5 (Least Disadv)")),
+    pha_decile_fct = factor(pha_decile, levels = 1:10),
+
+    # Remoteness Area
+    ra_name = factor(ra_name, 
+                     levels = c("Remote Australia", 
+                                "Outer Regional Australia", 
+                                "Inner Regional Australia", 
+                                "Major Cities of Australia")))
+
+# Verification
+levels(dementia_final$ra_name)
+```
+
+```{r save_final_dataset}
+
+# Save the final dataset
+saveRDS(dementia_final, "dementia_final.rds")
+```
+
+**RA Comparison Before and After Cleaning**
+
+```{r ra_comparison}
+# Count by RA in the original dataset (1,165) vs the final (1,134)
+ra_comparison <- dementia_data %>%
+  group_by(ra_name) %>%
+  summarise(Original_Count = n(),
+            Final_Count = sum(pha_code %in% dementia_final$pha_code),
+            Lost = Original_Count - Final_Count)
+
+print(ra_comparison)
+```
+
+Following the exclusion of PHAs with incomplete risk factor data, it was observed that all PHAs classified as 'Very Remote Australia' were removed from the final analytical dataset.
+
+**IRSD Decile Comparison**
+
+```{r irsd_comparison}
+# Count by RA in the original dataset (1,165) vs the final (1,133)
+decile_comparison <- dementia_data %>%
+  group_by(pha_decile) %>%
+  summarise(Original_Count = n(),
+            Final_Count = sum(pha_code %in% dementia_final$pha_code),
+            Lost = Original_Count - Final_Count)
+
+print(decile_comparison)
+```
+
+**IRSD Quintile Comparison**
+
+```{r irsd_quintile_comparison}
+
+# Count by IRSD Quintile in the original dataset vs the final dataset
+quintile_comparison <- dementia_data %>%
+  group_by(irsd_quintile) %>%
+  summarise(Original_Count = n(),
+            # Count how many PHA codes from the original data exist in the final cleaned dataset
+            Final_Count = sum(pha_code %in% dementia_final$pha_code),
+            # Calculate the number of PHAs lost during data cleaning
+            Lost = Original_Count - Final_Count)
+
+print(quintile_comparison)
+
+```
+
+# Add Map File
+
+## Upload the PHA map
+
+```{r pha_map}
+
+# Read the map of SA2 areas
+pha_map <- st_read(here("Data", "PHA Map", "pha_shape_files", "2021", "PHA_2021_Aust_GDA2020_Gen50.shp"))
+```
+
+## Merging Process
+
+Merging the PHA map with dementia_final dataset
+
+```{r}
+# checking maps data and the type
+str(pha_map)
+```
+
+**Join the data from dementia_final dataset to the PHA map based on PHA code**
+
+The spatial dataset pha_map_final includes all 1,165 PHAs and their geometry. When merged with dementia_final, data are available for 1,134 PHAs, whereas the remaining PHAs have missing values for the study variables. These areas were retained in the spatial dataset to ensure that all PHAs are displayed on the maps, even if no dementia data are available for them.
+
+```{r join_data_to_map}
+pha_map_final <- pha_map %>%
+  rename(pha_code = Code) %>%
+  select(-Name) %>%
+  left_join(dementia_final, by = "pha_code")
+
+str(pha_map_final)
+```
+
+Identify any mismatches between the spatial file (pha_map) and the analytical dataset (dementia_final)
+
+```{r}
+# Check for spatial units present in the map but missing in the dementia data
+missing_in_data <- pha_map %>%
+  anti_join(dementia_final, by = c("Code" = "pha_code"))
+
+# Check for records in the dementia data that do not have a matching spatial unit
+missing_in_map <- dementia_final %>%
+  anti_join(pha_map, by = c("pha_code" = "Code"))
+
+# Display the results to identify potential merging issues
+cat("Number of areas in map missing from data:", nrow(missing_in_data), "\n")
+cat("Number of areas in data missing from map:", nrow(missing_in_map), "\n")
+
+cat ("Areas in data but missing in map:", "\n",
+     (missing_in_map$pha_name))
+```
+
+## Add States and Territories
+
+```{r add_state}
+# Extract the first digit from pha_code as state
+pha_map_final <- pha_map_final %>%
+  mutate(state = case_when(
+    substr(as.character(pha_code), 1, 1) == "1" ~ "NSW",
+    substr(as.character(pha_code), 1, 1) == "2" ~ "VIC",
+    substr(as.character(pha_code), 1, 1) == "3" ~ "QLD",
+    substr(as.character(pha_code), 1, 1) == "4" ~ "SA",
+    substr(as.character(pha_code), 1, 1) == "5" ~ "WA",
+    substr(as.character(pha_code), 1, 1) == "6" ~ "TAS",
+    substr(as.character(pha_code), 1, 1) == "7" ~ "NT",
+    substr(as.character(pha_code), 1, 1) == "8" ~ "ACT"
+  ))
+
+# Verification
+pha_map_final %>% 
+  st_drop_geometry() %>%
+  count(state)
+```
+
+Dataset pha_map_final consists of 1165 PHAs, but the missing variables are already dropped, only the PHA name and code were left for mapping
+
+# Add population for 15+ and 18+ age group
+
+**Population 15 years and over**
+
+```{r}
+pop_15 <- read_excel(here("Data/15+ population.xlsx"), 
+                         sheet = 1,
+                         na = c("", "NA", "^", "..", "...")) %>%
+  clean_names()
+
+head(pop_15)
+```
+
+**Aggregate to PHA area level and join to final dataset**
+
+```{r}
+
+# Aggregate the SA2 into PHA area level
+pop_15_summary <- pop_15 %>%
+  inner_join(pha_data, by = "sa2_name") %>% 
+  group_by(pha_code) %>%
+  summarise(pop_15 = sum(total, na.rm = TRUE), .groups = "drop")
+
+# Join to pha_map_final dataset
+pha_map_final <- pha_map_final %>%
+  left_join(pop_15_summary, by = "pha_code")
+
+# Check the result
+summary(pha_map_final$pop_15)
+```
+
+**Population 18 years and over**
+
+```{r}
+pop_18 <- read_csv(here("Data/18+ population.csv"), 
+                   na = c("", "NA", "^", "..", "..."),
+                   show_col_types = FALSE) %>% 
+  clean_names() %>%
+  mutate(total = as.numeric(gsub("[^0-9.]", "", total))) 
+
+head(pop_18)
+```
+
+**Aggregate to PHA area level**
+
+```{r}
+# Aggregate into PHA area level
+pop_18_summary <- pop_18 %>%
+  inner_join(pha_data, by = "sa2_name") %>%
+  group_by(pha_code) %>%
+  summarise(pop_18 = sum(total, na.rm = TRUE), .groups = "drop")
+
+# Join to final dataset
+pha_map_final <- pha_map_final %>%
+  left_join(pop_18_summary, by = "pha_code")
+
+summary(pha_map_final$pop_18)
+```
+
+# Exploratory Data Analysis (EDA)
+
+## Descriptive Statistics and Distribution Check
+
+```{r}
+summary(dementia_final$tot_pop)
+```
+
+# Outlier Check
+
+```{r}
+
+# Reshape data to long format for visualization
+eda_long <- dementia_final %>%
+  select(pha_code, ends_with("_asr"), 
+         irsd_score, pha_decile, irsd_quintile, ra_level) %>%
+  mutate(across(-pha_code, as.numeric)) %>% # Forces all selected columns to numeric
+  pivot_longer(cols = -pha_code, 
+               names_to = "indicator", 
+               values_to = "value") %>%
+  drop_na(value)
+```
+
+```{r}
+# Histogram to check for skewness and outliers
+ggplot(eda_long, aes(x = value)) +
+  geom_histogram(fill = "steelblue", color = "white", bins = 30) +
+  facet_wrap(~indicator, scales = "free") +
+  theme_minimal() +
+  labs(title = "Distribution of Risk Factors and Dementia Rates")
+```
+
+**Distribution Patterns**: Variables such as alcohol_asr, smoker_asr, and diabetes_asr, exhibit a **positively skewed (right-skewed)** distribution. This indicates that the majority of PHAs report lower prevalence rates, while a small subset of regions presents significantly higher values.
+
+```{r}
+# Boxplot to identify outliers in each risk factor
+ggplot(eda_long, aes(x = indicator, y = value)) +
+  geom_boxplot(outlier.color = "red") +
+  facet_wrap(~indicator, scales = "free") +
+  theme_minimal() +
+  labs(title = "Outlier Detection per Risk Factor")
+```
+
+# Checking Outlier
+
+```{r outlier_long}
+outlier_long <- pha_map_final %>%
+  st_drop_geometry() %>%  # drop the spatial data
+  select(pha_code, pha_name, ra_name, irsd_quintile,
+         ends_with("_asr"), ends_with("_number"), irsd_score, 
+         pha_decile, tot_pop, state) %>%
+  mutate(across(c(ends_with("_asr"), ends_with("_number"), 
+                  irsd_score), as.numeric)) %>%
+  pivot_longer(cols = -c(pha_code, pha_name, ra_name, irsd_score, 
+                         irsd_quintile, pha_decile, tot_pop, state),
+               names_to = "indicator",
+               values_to = "value") %>%
+  drop_na(value)
+```
+
+### All Outliers
+
+Outliers were identified using **Tukey’s Fence** method, where a value is flagged if it falls outside the range of (Q1 - 1.5 x IQR) or (Q3 + 1.5 x IQR). In this context, **Q1** represents the 25th percentile, **Q3** represents the 75th percentile, and the **Interquartile Range (IQR)** is the difference between these two values.
+
+**Boxplot for Outlier Identification**
+
+```{r}
+
+# Define clean indicator labels for facet titles
+indicator_labels <- c(
+  "alcohol_asr"             = "Excessive\nAlcohol Consumption",
+  "diabetes_asr"            = "Diabetes",
+  "hbp_asr"                 = "High Blood Pressure",
+  "low_education_asr"       = "Low Educational\nAttainment",
+  "mental_health_asr"       = "Mental Health\nConditions",
+  "obese_asr"               = "Obesity",
+  "physical_inactivity_asr" = "Physical Inactivity",
+  "smoker_asr"              = "Current Smoking",
+  "soc_iso_asr"             = "Social Isolation"
+)
+
+# Build the ggplot object excluding dementia_asr
+outliers_plot <- outlier_long %>%
+  filter(grepl("_asr$", indicator), indicator != "dementia_asr") %>%
+  ggplot(aes(x = indicator, y = value)) +
+  geom_boxplot(outlier.color = "red") +
+  facet_wrap(
+    ~ indicator, 
+    scales = "free", 
+    labeller = labeller(indicator = indicator_labels)
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_blank()) + 
+  labs(
+    title = "Exploratory Outlier Screening Across Risk Factors",
+    subtitle = "Red points represent potential statistical outliers (> 1.5 × IQR)",
+    x = NULL,
+    y = "Age-Standardised Rate (ASR) per 100"
+  )
+
+# Display the plot 
+print(outliers_plot)
+```
+
+```{r}
+all_outliers <- outlier_long %>%
+  filter(grepl("_asr$", indicator)) %>%
+  group_by(indicator) %>%
+  mutate(
+    q1 = quantile(value, 0.25, na.rm = TRUE),
+    q3 = quantile(value, 0.75, na.rm = TRUE),
+    iqr = q3 - q1,
+    is_outlier = value > (q3 + 1.5 * iqr) | value < (q1 - 1.5 * iqr)
+  ) %>%
+  ungroup() %>%
+  filter(is_outlier == TRUE) %>%
+  select(pha_code, pha_name, indicator, value, ra_name, 
+         irsd_quintile, pha_decile) %>%
+  arrange(indicator, desc(value))
+
+# Number of outliers per indicator
+outlier_summary <- all_outliers %>%
+  group_by(indicator) %>%
+  summarise(count = n())
+
+print(outlier_summary)
+```
+
+### Outlier Detail
+
+```{r}
+outliers_detail <- outlier_long %>%
+  filter(grepl("_asr$", indicator)) %>%
+  group_by(indicator) %>%
+  mutate(
+    q1 = quantile(value, 0.25, na.rm = TRUE),
+    q3 = quantile(value, 0.75, na.rm = TRUE),
+    iqr = q3 - q1,
+    is_outlier = value > (q3 + 1.5 * iqr) | value < (q1 - 1.5 * iqr)
+  ) %>%
+  ungroup() %>%
+  filter(is_outlier == TRUE) %>%
+  mutate(base_name = gsub("_asr", "", indicator)) %>%
+  left_join(
+    outlier_long %>% 
+      filter(grepl("_number$", indicator)) %>%
+      mutate(base_name = gsub("_number", "", indicator)) %>%
+      select(pha_code, base_name, case_number = value),
+    by = c("pha_code", "base_name")
+  ) %>%
+
+  select(pha_code, pha_name, indicator, 
+         asr_value = value, case_number, 
+         tot_pop, irsd_quintile, pha_decile, ra_name, state) %>%
+  arrange(indicator, desc(asr_value))
+
+outliers_detail
+```
+
+### Outlier Frequency
+
+```{r}
+outlier_frequency <- outliers_detail %>%
+  filter(grepl("_asr$", indicator)) %>%
+  group_by(pha_code, pha_name, ra_name, irsd_quintile, tot_pop, state) %>%
+  summarise(outlier_count = n(),
+            risk_factors = paste(indicator, collapse = ", "),
+            .groups = "drop") %>%
+  arrange(desc(outlier_count))
+
+(outlier_frequency %>% filter(outlier_count > 1))
+```
+
+### Summary
+
+```{r}
+# Outlier distribution by quintile and remoteness
+outliers_detail %>%
+  count(irsd_quintile, ra_name) %>%
+  arrange(desc(n))
+
+# Compare the population summary in outlier and non-outlier PHAs
+outlier_comparison <- outlier_long %>%
+  distinct(pha_code, tot_pop) %>% 
+  mutate(is_outlier = pha_code %in% outliers_detail$pha_code) %>%
+  group_by(is_outlier) %>%
+  summarise(
+    avg_pop = mean(tot_pop, na.rm = TRUE),
+    min_pop = min(tot_pop, na.rm = TRUE),
+    max_pop = max(tot_pop, na.rm = TRUE),
+    count = n())
+
+outlier_comparison
+```
+
+### Outlier Map
+
+```{r}
+# Identify PHAs that are outliers (in at least one indicator)
+unique_outliers <- outlier_long %>%
+  filter(grepl("_asr$", indicator)) %>%
+  group_by(indicator) %>%
+  mutate(
+    q1 = quantile(value, 0.25, na.rm = TRUE),
+    q3 = quantile(value, 0.75, na.rm = TRUE),
+    iqr = q3 - q1,
+    is_out = value > (q3 + 1.5 * iqr) | value < (q1 - 1.5 * iqr)
+  ) %>%
+  ungroup() %>%
+  filter(is_out == TRUE) %>%
+  distinct(pha_code) %>%
+  mutate(outlier_flag = "Yes")
+```
+
+```{r}
+# Mapping Outlier Status to Main Dataset
+map_final_data <- pha_map_final %>%
+  mutate(pha_code = as.character(pha_code)) %>%
+  left_join(unique_outliers %>% mutate(pha_code = as.character(pha_code)), 
+            by = "pha_code") %>%
+  mutate(
+    outlier_status = case_when(
+      outlier_flag == "Yes" ~ "Outlier",
+      !is.na(dementia_asr) & is.na(outlier_flag) ~ "Not Outlier",
+      is.na(dementia_asr) ~ "Missing",
+      TRUE ~ "Missing"),
+    outlier_status = factor(outlier_status, 
+                            levels = c("Outlier", "Not Outlier", "Missing")))
+
+table(map_final_data$outlier_status)
+```
+
+```{r}
+outlier_map <- tm_shape(map_final_data) +
+  tm_polygons(fill = "outlier_status",
+              fill.scale = tm_scale_categorical(values = c(
+                "Outlier" = "#e31a1c",      
+                "Not Outlier" = "#e5f5e0",  
+                "Missing" = "#d9d9d9")),
+              fill.legend = tm_legend(title = "Outlier Status"),
+              col = "white",
+              lwd = 0.25,
+              id = "pha_name") +
+  tm_title("Comprehensive Outlier Map: Including Normal and Missing Areas") +
+  tm_layout(frame = FALSE)
+
+outlier_map 
+```
+
+```{r}
+# Facet Visualisation by State
+map_facet_outlier <- tm_shape(map_final_data) +
+  tm_polygons(fill = "outlier_status",
+              fill.scale = tm_scale_categorical(values = c(
+                "Outlier" = "#e31a1c",      
+                "Not Outlier" = "#e5f5e0",  
+                "Missing" = "#d9d9d9")),
+              fill.legend = tm_legend(title = "Outlier Status",
+                                      position = tm_pos_out("right")),
+              col = "white",
+              lwd = 0.25,
+              id = "pha_name") +
+  tm_facets(by = "state", 
+            free.coords = TRUE,    
+            ncol = 3) +        
+  tm_title("Outlier Distribution by State") +
+  tm_layout(frame = TRUE,
+            inner.margins = c(0.02, 0.02, 0.02, 0.02), 
+            asp = 0)             
+
+map_facet_outlier
+```
+
+```{r}
+# Automated Spatial Mapping of Outliers by State
+
+# Ensure the list of states is available
+state_list <- unique(map_final_data$state)
+state_maps_list <- list()
+
+# Execute Loop
+for (s in state_list) {
+  
+  # Filter data by state using the completed outlier dataset
+  state_data <- map_final_data %>% filter(state == s)
+  
+  # Construct outlier map
+  temp_map <- tm_shape(state_data) +
+    tm_polygons(
+      fill = "outlier_status",
+      fill.scale = tm_scale_categorical(
+        values = c(
+          "Outlier" = "#e31a1c",      
+          "Not Outlier" = "#e5f5e0",  
+          "Missing" = "#d9d9d9"      
+        )),
+      fill.legend = tm_legend(
+        title = paste("Outlier Status -", s),
+        size = 0.7,
+        title.size = 0.8,
+        frame = FALSE),
+      col = "grey30",
+      lwd = 0.3,
+      id = "pha_name") +
+    tm_title(
+      paste("Spatial Distribution of Outliers in", s),
+      position = tm_pos_out("center", "top"), 
+      size = 1.0) +
+    tm_layout(
+      frame = FALSE,                
+      legend.outside = TRUE,        
+      legend.outside.position = "right",
+      inner.margins = c(0.05, 0.05, 0.05, 0.05),
+      bg.color = "white")
+  
+  # Store in list
+  state_maps_list[[s]] <- temp_map
+}
+
+# Display all maps sequentially
+for (s in state_list) {
+  print(state_maps_list[[s]])
+}
+```
+
+## Risk Factors vs RA, IRSD Quintile & Decile
+
+### Function for boxplot
+
+```{r}
+# Universal function for IRSD or Remoteness Area boxplots
+risk_boxplot <- function(data, risk_var, group_var, title_label) {
+  
+  # Determine Grouping Type and Subtitle logic
+  if (group_var == "ra_name") {
+    group_type <- "Remoteness Area"
+    subtitle_text <- NULL # No subtitle for Remoteness
+  } else {
+    group_type <- if(grepl("quintile", group_var)) "Quintile" else "Decile"
+    range_val <- if(group_type == "Quintile") "5" else "10"
+    subtitle_text <- paste0("1 = Most Disadvantaged, ", range_val, " = Least Disadvantaged")
+  }
+
+  # Build Plot
+  data %>%
+    filter(!is.na(.data[[group_var]]), !is.na(.data[[risk_var]])) %>%
+    ggplot(aes(x = .data[[group_var]], 
+               y = .data[[risk_var]], 
+               fill = .data[[group_var]])) +
+    geom_boxplot(outlier.shape = NA, alpha = 0.7) +
+    geom_jitter(width = 0.1, alpha = 0.2, size = 1) +
+    # Wrap labels to 15 characters to keep them straight and readable
+    scale_x_discrete(labels = function(x) str_wrap(x, width = 15)) +
+    theme_minimal() +
+    theme(legend.position = "none",
+          plot.title = element_text(face = "bold", hjust = 0.5),
+          plot.subtitle = element_text(hjust = 0.5),
+          # Set axis text to be horizontal (angle = 0)
+          axis.text.x = element_text(angle = 0, vjust = 0.5, hjust = 0.5)) +
+    labs(title = paste(title_label, "by", group_type),
+         subtitle = subtitle_text,
+         x = group_type,
+         y = "Value")
+}
+```
+
+## Hypertension
+
+### Hypertension by IRSD Quintile
+
+```{r}
+hbp_quintile_plot <- risk_boxplot(pha_map_final,
+                                  "hbp_asr",
+                                  "irsd_quintile_fct",
+                                  "Hypertension ASR") 
+hbp_quintile_plot
+```
+
+### Hypertension by IRSD Decile
+
+```{r}
+hbp_decile_plot <- risk_boxplot(pha_map_final,                                           
+                                "hbp_asr",                                           
+                                "pha_decile_fct",
+                                "Hypertension ASR") 
+hbp_decile_plot
+```
+
+### Hypertension by RA
+
+```{r}
+ra_hbp_plot <- risk_boxplot(pha_map_final,                              
+                            "hbp_asr",                              
+                            "ra_name",                              
+                            "Hypertension ASR") 
+ra_hbp_plot
+```
+
+### Outlier
+
+```{r}
+summary(pha_map_final$hbp_asr)
+```
+
+```{r}
+hbp_outlier <- outliers_detail %>% 
+  filter(indicator == "hbp_asr")
+
+hbp_outlier 
+```
+
+## Obesity
+
+### Obesity by IRSD Quintile
+
+```{r}
+obesity_quintile_plot <- risk_boxplot(pha_map_final, 
+                                      "obese_asr",                                       
+                                      "irsd_quintile_fct",
+                                      "Obesity ASR") 
+obesity_quintile_plot
+```
+
+### Obesity by IRSD Decile
+
+```{r}
+obesity_decile_plot <- risk_boxplot(pha_map_final, 
+                                    "obese_asr",                                     
+                                    "pha_decile_fct",
+                                    "Obese ASR") 
+obesity_decile_plot
+```
+
+### Obesity by RA
+
+```{r}
+ra_obese_plot <- risk_boxplot(pha_map_final, 
+                              "obese_asr",                              
+                              "ra_name", 
+                              "Obesity ASR") 
+ra_obese_plot
+```
+
+### Outlier
+
+```{r}
+summary(pha_map_final$obese_asr)
+```
+
+```{r}
+obesity_outlier <- outliers_detail %>%    
+  filter(indicator == "obese_asr")  
+
+obesity_outlier
+```
+
+## Smoking
+
+### Smoking by IRSD Quintile
+
+```{r}
+smoking_quintile_plot <- risk_boxplot(pha_map_final, 
+                                      "smoker_asr",
+                                      "irsd_quintile_fct",
+                                      "Smoking ASR") 
+smoking_quintile_plot
+```
+
+### Smoking by IRSD Decile
+
+```{r}
+smoking_decile_plot <- risk_boxplot(pha_map_final, 
+                                    "smoker_asr",                                     
+                                    "pha_decile_fct",
+                                    "Smoking ASR") 
+smoking_decile_plot
+```
+
+### Smoking by RA
+
+```{r}
+ra_smoking_plot <- risk_boxplot(pha_map_final, 
+                                "smoker_asr",                               
+                                "ra_name", 
+                                "Smoking ASR") 
+ra_smoking_plot
+```
+
+### Outlier
+
+```{r}
+# Summary 
+summary(pha_map_final$smoker_asr) 
+
+# Outlier 
+smoker_outlier <- outliers_detail %>%    
+  filter(indicator == "smoker_asr")  
+
+smoker_outlier
+```
+
+## Physical Inactivity
+
+### Physical Inactivity by IRSD Quintile
+
+```{r}
+pi_quintile_plot <- risk_boxplot(pha_map_final, 
+                                 "physical_inactivity_asr",                             
+                                 "irsd_quintile_fct", 
+                                 "Physical Inactivity ASR") 
+pi_quintile_plot
+```
+
+### Physical Inactivity by IRSD Decile
+
+```{r}
+pi_decile_plot <- risk_boxplot(pha_map_final, 
+                               "physical_inactivity_asr",                                
+                               "pha_decile_fct", 
+                               "Physical Inactivity ASR") 
+pi_decile_plot
+```
+
+### Physical Inactivity by RA
+
+```{r}
+ra_pi_plot <- risk_boxplot(pha_map_final, 
+                           "physical_inactivity_asr",                            
+                           "ra_name", 
+                           "Physical Inactivity ASR") 
+ra_pi_plot
+```
+
+### Outlier
+
+```{r}
+# Summary 
+summary(pha_map_final$physical_inactivity_asr)  
+
+# Outlier 
+physical_inactivity_outlier <- outliers_detail %>%    
+  filter(indicator == "physical_inactivity_asr")  
+
+physical_inactivity_outlier
+```
+
+## Alcohol Consumption
+
+### Alcohol Consumption by IRSD Quintile
+
+```{r}
+alcohol_quintile_plot <- risk_boxplot(pha_map_final, 
+                                      "alcohol_asr",                                    
+                                      "irsd_quintile_fct", 
+                                      "Alcohol Consumption ASR") 
+alcohol_quintile_plot
+```
+
+### Alcohol Consumption by IRSD Decile
+
+```{r}
+alcohol_decile_plot <- risk_boxplot(pha_map_final, 
+                                    "alcohol_asr",                                     
+                                    "pha_decile_fct", 
+                                    "Alcohol Consumption ASR") 
+alcohol_decile_plot
+```
+
+### Alcohol Consumption by RA
+
+```{r}
+ra_alcohol_plot <- risk_boxplot(pha_map_final, 
+                                "alcohol_asr",                                 
+                                "ra_name", 
+                                "Alcohol Consumption ASR") 
+ra_alcohol_plot
+```
+
+### Outlier
+
+```{r}
+# Summary 
+summary(pha_map_final$alcohol_asr)  
+
+# Outlier 
+alcohol_outlier <- outliers_detail %>%    
+  filter(indicator == "alcohol_asr")  
+
+alcohol_outlier
+```
+
+## Diabetes
+
+### Diabetes by IRSD Quintile
+
+```{r}
+diabetes_quintile_plot <- risk_boxplot(pha_map_final, 
+                                       "diabetes_asr",  
+                                       "irsd_quintile_fct", 
+                                       "Diabetes ASR") 
+diabetes_quintile_plot
+```
+
+### Diabetes by IRSD Decile
+
+```{r}
+diabetes_decile_plot <- risk_boxplot(pha_map_final, 
+                                     "diabetes_asr",                                     
+                                     "pha_decile_fct", 
+                                     "Diabetes ASR") 
+diabetes_decile_plot
+```
+
+### Diabetes by RA
+
+```{r}
+ra_diabetes_plot <- risk_boxplot(pha_map_final, 
+                                 "diabetes_asr",                                       
+                                 "ra_name", 
+                                 "Diabetes ASR") 
+ra_diabetes_plot
+```
+
+### Outlier
+
+```{r}
+# Summary 
+summary(pha_map_final$diabetes_asr)  
+
+# Outlier 
+diabetes_outlier <- outliers_detail %>%    
+  filter(indicator == "diabetes_asr")  
+
+diabetes_outlier
+```
+
+## Mental Health
+
+### Mental Health by IRSD Quintile
+
+```{r}
+mh_quintile_plot <- risk_boxplot(pha_map_final, 
+                                 "mental_health_asr",                                  
+                                 "irsd_quintile_fct", 
+                                 "Mental Health ASR") 
+mh_quintile_plot
+```
+
+### Mental Health by IRSD Decile
+
+```{r}
+mh_decile_plot <- risk_boxplot(pha_map_final, 
+                               "mental_health_asr",                                
+                               "pha_decile_fct", 
+                               "Mental Health ASR") 
+mh_decile_plot
+```
+
+### Mental Health by RA
+
+```{r}
+ra_mh_plot <- risk_boxplot(pha_map_final, 
+                           "mental_health_asr",                            
+                           "ra_name", 
+                           "Mental Health ASR") 
+ra_mh_plot
+```
+
+### Outlier
+
+```{r}
+# Summary 
+summary(pha_map_final$mental_health_asr)  
+
+# Outlier 
+mental_health_outlier <- outliers_detail %>%    
+  filter(indicator == "mental_health_asr")  
+
+mental_health_outlier
+```
+
+## Low Education
+
+### Low Education by IRSD Quintile
+
+```{r}
+low_quintile_plot <- risk_boxplot(pha_map_final, 
+                                  "low_education_asr",                              
+                                  "irsd_quintile_fct", 
+                                  "Low Education ASR") 
+low_quintile_plot
+```
+
+### Low Education by IRSD Decile
+
+```{r}
+low_decile_plot <- risk_boxplot(pha_map_final, 
+                                "low_education_asr",                                
+                                "pha_decile_fct", 
+                                "Low Education ASR") 
+low_decile_plot
+```
+
+### Low Education by RA
+
+```{r}
+ra_low_plot <- risk_boxplot(pha_map_final, 
+                            "low_education_asr",                            
+                            "ra_name", 
+                            "Low Education ASR") 
+ra_low_plot
+```
+
+### Outlier
+
+```{r}
+# Summary 
+summary(pha_map_final$low_education_asr)  
+
+# Outlier 
+low_education_outlier <- outliers_detail %>%    
+  filter(indicator == "low_education_asr")  
+
+low_education_outlier
+```
+
+## Social Isolation
+
+### Social Isolation by IRSD Quintile
+
+```{r}
+iso_quintile_plot <- risk_boxplot(pha_map_final, 
+                                  "soc_iso_asr",                                  
+                                  "irsd_quintile_fct", 
+                                  "Social Isolation ASR") 
+iso_quintile_plot
+```
+
+### Social Isolation by IRSD Decile
+
+```{r}
+iso_decile_plot <- risk_boxplot(pha_map_final, 
+                                "soc_iso_asr",                                
+                                "pha_decile_fct", 
+                                "Social Isolation ASR") 
+iso_decile_plot
+```
+
+### Social Isolation by RA
+
+```{r}
+ra_iso_plot <- risk_boxplot(pha_map_final, 
+                            "soc_iso_asr",                            
+                            "ra_name", 
+                            "Social Isolation ASR") 
+ra_iso_plot
+```
+
+### Outlier
+
+```{r}
+# Summary 
+summary(pha_map_final$soc_iso_asr)  
+
+# Outlier 
+soc_iso_outlier <- outliers_detail %>%    
+  filter(indicator == "soc_iso_asr")  
+
+soc_iso_outlier
+```
+
+## Data Cleaning and Reliability Assessment
+
+```{r}
+
+# Define the outlier PHAs
+outlier_phas <- c("Bruny Island - Kettering", 
+                  "Forestier - Tasman", 
+                  "Naracoorte Region", 
+                  "One Tree Hill")
+
+# Filter the outliers dataset: outliers_detail
+excluded_outliers <- outliers_detail %>%
+  filter(pha_name %in% outlier_phas) %>%
+  mutate(asr_value = round(asr_value, 2)) %>%
+  select (-pha_decile)
+
+# Print result
+excluded_outliers
+```
+
+Following a preliminary review of the risk factor distributions and outliers, four Population Health Areas (PHAs) were excluded from the primary analysis to ensure the robustness of the epidemiological estimates:
+
+1.  **Bruny Island - Kettering**: This area exhibited highly contradictory results, specifically an extremely high Age-Standardised Rate (ASR) for alcohol consumption (86.45) alongside the lowest national rate for physical inactivity (40.44). These anomalies, combined with a small population base, suggest that the data for this PHA may be unreliable for calculating stable Population Attributable Fractions (PAFs).
+
+2.  **Unstable High-Smoking Areas**: Three PHAs—**Forestier - Tasman**, **Naracoorte Region**, and **One Tree Hill**—were identified as having unplausibly high smoking rates (up to 69%) coupled with small population sizes (approximately 2,000 residents).
+
+To maintain geographical continuity, these areas were not removed from the mapping dataset. Instead, their risk factor values and PAF estimates were set to NA. This adjustment results in a final analytical sample of **1,130 PHAs** with complete data (derived from the original **1,165 PHAs** after accounting for the initial 31 records with missing data and these 4 additional exclusions). This approach ensures that extreme statistical outliers do not disproportionately bias the spatial autocorrelation analysis or the Bayesian INLA models, while the national map remains visually complete.
+
+```{r}
+# Define the outlier PHAs
+outlier_phas <- c("Bruny Island - Kettering", 
+                  "Forestier - Tasman", 
+                  "Naracoorte Region", 
+                  "One Tree Hill")
+
+# Identify the columns to be cleared
+keep_cols <- c("pha_code", "pha_name", "geometry", "state") 
+cols_to_clear <- setdiff(names(pha_map_final), keep_cols)
+
+# Execute the masking using if_else (dplyr)
+pha_map_final <- pha_map_final %>%
+  mutate(across(all_of(cols_to_clear), 
+                ~ if_else(pha_name %in% outlier_phas, NA, .)))
+
+# Check total count of valid records for the model
+cat("Total valid records for analysis:", sum(!is.na(pha_map_final$dementia_asr)))
+```
+
+### Correlation Analysis
+
+```{r corr_matrix}
+
+# Calculate the Spearmen Correlation
+cor_matrix <- cor(dementia_final %>% select(ends_with("_asr"), 
+                                            pha_decile, irsd_quintile, 
+                                            irsd_score, aust_rank, ra_level),  
+                  method = "spearman", 
+                  use = "pairwise.complete.obs")
+
+# Visualise the correlation matrix
+corrplot(cor_matrix, 
+         method = "color", 
+         type = "upper", 
+         addCoef.col = "black",
+         tl.col = "black",
+         number.cex = 0.5, 
+         tl.cex = 0.5,
+         diag = FALSE)
+```
+
+-   **Inter-variable Collinearity**: The correlation matrix identifies moderate to strong collinearity among primary risk factors, notably between obese and low education (r = 0.80), smoker and low education (r=0.74), and obese with smoker (r=0.73).
+
+-   **Methodological Constraint**: The observed correlations invalidate the assumption of risk factor independence, meaning that standard summation methods for *Population Attributable Fraction* (PAF) would result in significant overestimation due to overlapping risks.
+
+-   **Analytical Strategy**: To ensure robust findings, this study employs a two-step estimation approach.
+
+-   **Baseline Estimation**: The study initially utilizes the Barnes and Yaffe method to calculate a baseline *Combined PAF*, establishing a standard point of comparison with established dementia risk literature.
+
+-   **Statistical Refinement**: Subsequently, the analysis applies the Welberry et al. approach (Equation 11) to estimate the Combined PAF, effectively accounting for the interdependencies and prevalence overlap identified in the initial correlation analysis.
+
+# Final Dataset Check
+
+```{r}
+str(pha_map_final)
+```
+
+**Convert the decile, quintile and RA**
+
+```{r}
+pha_map_final <- pha_map_final %>%
+  ungroup() %>% 
+  mutate(
+    # Quintile & Decile
+    irsd_quintile_fct = factor(irsd_quintile, 
+                               levels = c(1, 2, 3, 4, 5),
+                               labels = c("Q1 (Most Disadv)", "Q2", "Q3", "Q4", 
+                                          "Q5 (Least Disadv)")),
+    
+    pha_decile_fct = factor(pha_decile, levels = 1:10),
+
+    ra_name = factor(trimws(ra_name))) %>%
+  mutate(ra_name = relevel(ra_name, ref = "Major Cities of Australia"))
+```
+
+# Save the PHA Map Dataset
+
+```{r save_pha_map_dataset}
+# Save the final dataset 
+saveRDS(pha_map_final, "pha_map_final.rds")
+```
+
+## Final PHA Characteristics
+
+```{r}
+
+# Define the variable names
+asr_vars <- c(
+  "dementia_asr", "hbp_asr", "obese_asr", "smoker_asr", "alcohol_asr",
+  "physical_inactivity_asr", "diabetes_asr", "mental_health_asr", 
+  "low_education_asr", "soc_iso_asr"
+)
+
+# ==============================================================================
+# TABLE 1: PHA Characteristics by IRSD Quintile (Rows = Quintiles)
+# ==============================================================================
+tabel_irsd <- pha_map_final %>%
+  st_drop_geometry() %>%
+  filter(!is.na(irsd_quintile_fct)) %>%
+  group_by(Quintile = irsd_quintile_fct) %>%
+  summarise(
+    `Number of PHAs (n)` = n(),
+    `Total Population` = sum(tot_pop, na.rm = TRUE),
+    across(all_of(asr_vars), ~ mean(.x, na.rm = TRUE))
+  ) %>%
+  # Apply clean formatting across columns
+  mutate(
+    `Total Population` = format(`Total Population`, big.mark = ","),
+    across(all_of(asr_vars), ~ format(round(.x, 2), nsmall = 2))
+  ) %>%
+  # Rename columns
+  rename(
+    'Dementia'            = dementia_asr,
+    'High Blood Pressure' = hbp_asr,
+    'Obesity'             = obese_asr,
+    'Smoking'             = smoker_asr,
+    'Alcohol Consumption' = alcohol_asr,
+    'Physical Inactivity' = physical_inactivity_asr,
+    'Diabetes'           = diabetes_asr,
+    'Mental Health Condition'  = mental_health_asr,
+    'Low Education'       = low_education_asr,
+    'Social Isolation'    = soc_iso_asr
+  )
+
+# ==============================================================================
+# TABLE 2: PHA Characteristics by Remoteness Level (Rows = Remoteness)
+# ==============================================================================
+tabel_remote <- pha_map_final %>%
+  st_drop_geometry() %>%
+  filter(!is.na(ra_name)) %>%
+  group_by(`Remoteness Level` = ra_name) %>%
+  summarise(
+    `Number of PHAs (n)` = n(),
+    `Total Population` = sum(tot_pop, na.rm = TRUE),
+    across(all_of(asr_vars), ~ mean(.x, na.rm = TRUE))
+  ) %>%
+  # Apply clean formatting across columns
+  mutate(
+    `Total Population` = format(`Total Population`, big.mark = ","),
+    across(all_of(asr_vars), ~ format(round(.x, 2), nsmall = 2))
+  ) %>%
+  # Rename columns
+  rename(
+    'Dementia'            = dementia_asr,
+    'High Blood Pressure' = hbp_asr,
+    'Obesity'             = obese_asr,
+    'Smoking'             = smoker_asr,
+    'Alcohol Consumption' = alcohol_asr,
+    'Physical Inactivity' = physical_inactivity_asr,
+    'Diabetes'           = diabetes_asr,
+    'Mental Health Condition'  = mental_health_asr,
+    'Low Education'       = low_education_asr,
+    'Social Isolation'    = soc_iso_asr
+  )
+
+```
+
+Table Display
+
+```{r}
+# ==============================================================================
+# Display Tables
+# ==============================================================================
+tabel_irsd
+tabel_remote
+
+```
+
+## Save Plots
+
+```{r}
+
+# Create the directory if it doesn't already exist
+if (!dir.exists(here("Analysis Plots"))) {
+  dir.create(here("Analysis Plots"), recursive = TRUE)
+}
+
+# Define the custom function to save plots
+save_plot <- function(plot_obj, filename, 
+                      width = 9, height = 6, dpi = 300) {
+  ggsave(
+    filename = here("Analysis Plots", filename),
+    plot = plot_obj,
+    dpi = dpi,
+    width = width,
+    height = height,
+    units = "in",
+    bg = "white")}
+
+# Save all plots one by one using the function
+save_plot(hbp_quintile_plot,     "quintile_hbp.png")
+save_plot(obesity_quintile_plot, "quintile_obesity.png")
+save_plot(smoking_quintile_plot, "quintile_smoking.png")
+save_plot(pi_quintile_plot,      "quintile_physical_inactiv.png")
+save_plot(alcohol_quintile_plot, "quintile_alcohol.png")
+save_plot(diabetes_quintile_plot,"quintile_diabetes.png")
+save_plot(mh_quintile_plot,      "quintile_mental_health.png")
+save_plot(low_quintile_plot,     "quintile_low_edu.png")
+save_plot(iso_quintile_plot,     "quintile_soc_iso.png")
+save_plot(ra_hbp_plot,           "ra_hbp.png")
+save_plot(ra_obese_plot,         "ra_obese.png")
+save_plot(ra_smoking_plot,       "ra_smoking.png")
+save_plot(ra_pi_plot,            "ra_physical_inactiv.png")
+save_plot(ra_alcohol_plot,       "ra_alcohol.png")
+save_plot(ra_diabetes_plot,      "ra_diabetes.png")
+save_plot(ra_mh_plot,            "ra_mental_health.png")
+save_plot(ra_low_plot,           "ra_low_edu.png")
+save_plot(ra_iso_plot,           "ra_soc_iso.png")
+save_plot(outliers_plot,         "outliers.png")
+```
