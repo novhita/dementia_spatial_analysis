@@ -1,0 +1,77 @@
+---
+title: "Project Instructions & Reproduction Guide"
+author: "Novhita Paembonan"
+date: "2026-07-30"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+This repository is maintained as part of a Master of Health Data Science research 
+project at the University of New South Wales (UNSW Sydney).
+
+## Project Title:
+**Spatial Patterns of Modifiable Dementia Risk and Self-Reported Dementia Prevalence 
+in Australia**
+
+## Objective:
+To quantify, characterise, and visualise the geographic distribution of preventable 
+dementia burden attributable to modifiable dementia risk factors across Population
+Health Areas (PHAs) in Australia, and to identify socioeconomic, geographic, and 
+spatial inequalities in this attributable burden to inform targeted prevention strategies.
+
+## Analytical Workflow
+To reproduce the analysis, execute the Quarto files in the following sequential order:
+
+1. data_cleaning.qmd 
+- Cleans raw data from PHIDU/ABS.
+- Outputs intermediate (dementia_data.rds) and final cleaned objects (dementia_final.rds, pha_map_final.rds).
+
+2. data_analysis_distribution.qmd
+- Maps the geographic distribution of self-reported dementia prevalence and 9 
+modifiable risk factors.
+- Saves output maps to Risk Factor Maps/Distribution/.
+
+3. data_analysis_calculate PAF and regression.qmd
+- Calculates combined Population Attributable Fractions (PAFs)
+- Constructs spatial adjacency graphs (pha_map.graph) and performs Bayesian 
+spatial regression modeling, and LISA cluster analysis.
+- Saves figures and maps to Analysis Plots, Cluster Maps, and Combined PAF Maps.
+
+## Requirements & Package Installation
+Most required R packages are available on CRAN and can be installed via standard 
+install.packages(). However, INLA (Integrated Nested Laplace Approximations) is 
+NOT available on CRAN and must be installed from its dedicated repository.
+
+Before running the spatial regression models, install INLA using the following 
+command in your R console:
+
+```r
+# Install fmesher from CRAN
+install.packages("fmesher")
+
+# Install INLA from its official repository
+install.packages(
+  "INLA", 
+  repos = "https://inla.r-inla-download.org/R/stable", 
+  dep = TRUE
+)
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
