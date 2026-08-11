@@ -1,0 +1,1572 @@
+---
+title: "Data Analysis: Distribution"
+format: html
+author: Novhita Paembonan
+date: March 2026
+editor: visual
+---
+
+```{r include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)
+```
+
+## Libraries
+
+```{r libraries, include=TRUE, warning=FALSE, message=FALSE}
+
+# Load libraries
+library(here)
+library(janitor)
+library(tidyverse)
+library(sf)
+library(ggrepel)
+library(grid) # for showing map's grid
+library(RColorBrewer) # color palette
+library(scales)
+library(ggspatial)
+library(cowplot)
+```
+
+# Final Dataset
+
+Read the final dataset
+
+```{r}
+pha_map_final <- readRDS(here("pha_map_final.rds"))
+```
+
+## PHA Characteristics
+
+```{r}
+
+# Define the variable names
+asr_vars <- c(
+  "dementia_asr", "hbp_asr", "obese_asr", "smoker_asr", "alcohol_asr",
+  "physical_inactivity_asr", "diabetes_asr", "mental_health_asr", 
+  "low_education_asr", "soc_iso_asr"
+)
+
+# ==============================================================================
+# TABLE 1: PHA Characteristics by IRSD Quintile (Rows = Quintiles)
+# ==============================================================================
+tabel_irsd <- pha_map_final %>%
+  st_drop_geometry() %>%
+  filter(!is.na(irsd_quintile_fct)) %>%
+  group_by(Quintile = irsd_quintile_fct) %>%
+  summarise(
+    `Number of PHAs (n)` = n(),
+    `Total Population` = sum(tot_pop, na.rm = TRUE),
+    across(all_of(asr_vars), ~ mean(.x, na.rm = TRUE))
+  ) %>%
+  # Apply clean formatting across columns
+  mutate(
+    `Total Population` = format(`Total Population`, big.mark = ","),
+    across(all_of(asr_vars), ~ format(round(.x, 2), nsmall = 2))
+  ) %>%
+  # Rename columns
+  rename(
+    'Dementia'            = dementia_asr,
+    'High Blood Pressure' = hbp_asr,
+    'Obesity'             = obese_asr,
+    'Smoking'             = smoker_asr,
+    'Alcohol Consumption' = alcohol_asr,
+    'Physical Inactivity' = physical_inactivity_asr,
+    'Diabetes'           = diabetes_asr,
+    'Mental Health Condition'  = mental_health_asr,
+    'Low Education'       = low_education_asr,
+    'Social Isolation'    = soc_iso_asr
+  )
+
+# ==============================================================================
+# TABLE 2: PHA Characteristics by Remoteness Level (Rows = Remoteness)
+# ==============================================================================
+tabel_remote <- pha_map_final %>%
+  st_drop_geometry() %>%
+  filter(!is.na(ra_name)) %>%
+  group_by(`Remoteness Level` = ra_name) %>%
+  summarise(
+    `Number of PHAs (n)` = n(),
+    `Total Population` = sum(tot_pop, na.rm = TRUE),
+    across(all_of(asr_vars), ~ mean(.x, na.rm = TRUE))
+  ) %>%
+  # Apply clean formatting across columns
+  mutate(
+    `Total Population` = format(`Total Population`, big.mark = ","),
+    across(all_of(asr_vars), ~ format(round(.x, 2), nsmall = 2))
+  ) %>%
+  # Rename columns
+  rename(
+    'Dementia'            = dementia_asr,
+    'High Blood Pressure' = hbp_asr,
+    'Obesity'             = obese_asr,
+    'Smoking'             = smoker_asr,
+    'Alcohol Consumption' = alcohol_asr,
+    'Physical Inactivity' = physical_inactivity_asr,
+    'Diabetes'           = diabetes_asr,
+    'Mental Health Condition'  = mental_health_asr,
+    'Low Education'       = low_education_asr,
+    'Social Isolation'    = soc_iso_asr
+  )
+
+```
+
+Table Display
+
+```{r}
+# ==============================================================================
+# Display Tables
+# ==============================================================================
+tabel_irsd
+tabel_remote
+```
+
+# Dementia
+
+Function to make the maps
+
+```{r}
+source(here("Functions", "Spatial Mapping Function.R"))
+```
+
+Bounding Boxes for all Metropolitan Cities in every States/Territories
+
+```{r}
+# ============================================================================
+# BOUNDING BOXES
+# ============================================================================
+bboxes <- list(
+  darwin    = c(xmin = 130.8, xmax = 131.05, ymin = -12.6, ymax = -12.3),
+  perth     = c(xmin = 115.5, xmax = 116.2,  ymin = -32.5, ymax = -31.6),
+  adelaide  = c(xmin = 138.4, xmax = 138.8,  ymin = -35.2, ymax = -34.7),
+  brisbane  = c(xmin = 152.7, xmax = 153.5,  ymin = -27.7, ymax = -27.2),
+  sydney    = c(xmin = 150.5, xmax = 151.4,  ymin = -34.1, ymax = -33.5),
+  melbourne = c(xmin = 144.5, xmax = 145.5,  ymin = -38.3, ymax = -37.5),
+  act       = c(xmin = 148.9, xmax = 149.4,  ymin = -35.5, ymax = -35.1),
+  hobart    = c(xmin = 147.1, xmax = 147.5,  ymin = -43.0, ymax = -42.7)
+)
+```
+
+```{r}
+# ============================================================================
+# SCALE SETTINGS AND COLOUR PALETTE CONFIGURATION (DEMENTIA)
+# ============================================================================
+# Extract precise distribution markers automatically from the summary data
+dem_stats  <- summary(pha_map_final$dementia_asr, na.rm = TRUE)
+dem_min    <- as.numeric(dem_stats["Min."])    # 0.0000
+dem_median <- as.numeric(dem_stats["Median"])  # 0.8467
+dem_max    <- as.numeric(dem_stats["Max."])    # 2.7575
+
+# Define fixed limits centered closely on real data range to prevent color washouts
+dem_limits <- c(0.0, 2.8) 
+dem_breaks <- c(0.0, 0.4, 0.85, 1.8, 2.7)
+dem_labels <- c("0.0", "0.4", "0.85 (Med)", "1.8", "2.7+")
+
+# Custom Diverging Blue-White-Red Palette for Dementia Prevalence
+bold_colors <- c("#08306b", "#4292c6", "#fdf5e6", "#ef3b2c", "#67000d")
+
+# Make 11 color gradation
+blue_red <- colorRampPalette(bold_colors)(11)
+
+# Generate the custom continuous gradient for Dementia
+fill_scale_dem <- scale_fill_gradientn(
+  colors   = blue_red, 
+  na.value = "grey95", 
+  limits   = dem_limits,
+  values   = rescale(c(dem_limits[1], dem_median, dem_limits[2])),
+  oob      = squish,  
+  breaks   = dem_breaks,
+  labels   = dem_labels,
+  name     = "ASR per 100"
+)
+
+# Standardized border framework definition
+sf_border_layer <- geom_sf(color = "grey30", linewidth = 0.05, alpha = 0)
+
+# ============================================================================
+# DEDICATED INSET GENERATION ENGINE (DEMENTIA)
+# ============================================================================
+# Enforcing coord_sf as the absolute final layer to guarantee exact cropping
+make_dem_inset <- function(bbox, title) {
+  ggplot(data = pha_map_final) +
+    geom_sf(aes(fill = dementia_asr), color = "white", linewidth = 0.1) +
+    fill_scale_dem +
+    sf_border_layer +
+    coord_sf(
+      xlim = bbox[c("xmin", "xmax")], 
+      ylim = bbox[c("ymin", "ymax")], 
+      expand = FALSE
+    ) +
+    labs(subtitle = title) +
+    theme_void() +
+    theme(
+      plot.subtitle   = element_text(size = 12, face = "bold", hjust = 0.5),
+      panel.border    = element_rect(color = "black", fill = NA, linewidth = 0.5),
+      plot.background = element_blank(),
+      legend.position = "none" 
+    )
+}
+
+# Generate all 8 urban inset objects cropped precisely to the metropolitan windows
+p_inset_darwin_dem    <- make_dem_inset(bboxes$darwin,    "Greater Darwin")
+p_inset_perth_dem     <- make_dem_inset(bboxes$perth,     "Greater Perth")
+p_inset_adelaide_dem  <- make_dem_inset(bboxes$adelaide,  "Greater Adelaide")
+p_inset_brisbane_dem  <- make_dem_inset(bboxes$brisbane,  "Greater Brisbane")
+p_inset_sydney_dem    <- make_dem_inset(bboxes$sydney,    "Greater Sydney")
+p_inset_melbourne_dem <- make_dem_inset(bboxes$melbourne, "Greater Melbourne")
+p_inset_act_dem       <- make_dem_inset(bboxes$act,       "ACT Territory")
+p_inset_hobart_dem    <- make_dem_inset(bboxes$hobart,    "Greater Hobart")
+
+# ============================================================================
+# MAIN REGIONAL MAP GENERATION WITH SPATIAL METRICS
+# ============================================================================
+p_main_dem <- plot_risk_factor_spatial(
+  data              = pha_map_final, 
+  fill_var          = "dementia_asr", 
+  fill_scale_custom = fill_scale_dem, 
+  target_bbox       = NULL, 
+  show_legend       = TRUE
+) + sf_border_layer
+
+# Overlay orientation, scale reference bars, and red focal bounding frames
+p_main_dem <- p_main_dem +
+  annotation_north_arrow(
+    location = "tr", which_north = "true",
+    pad_x = unit(0.5, "in"), pad_y = unit(0.5, "in"),
+    style = north_arrow_fancy_orienteering
+  ) +
+  annotation_scale(
+    location = "br", width_hint = 0.2, unit_category = "metric"
+  )
+
+# Add viewport indicator red boxes over the global layout
+for (city_name in names(bboxes)) {
+  b <- bboxes[[city_name]]
+  p_main_dem <- p_main_dem + 
+    annotate("rect", xmin = b["xmin"], xmax = b["xmax"], 
+             ymin = b["ymin"], ymax = b["ymax"], 
+             fill = NA, color = "red", linewidth = 0.6)
+}
+
+# Complete styling themes, title assignments, and custom legend placement
+p_main_dem <- p_main_dem +
+  theme(
+    plot.title        = element_text(size = 13, face = "bold", hjust = 0.5),
+    legend.position   = "right",
+    legend.title      = element_text(size = 9, face = "bold"),
+    legend.text       = element_text(size = 8),             
+    legend.key.height = unit(0.7, "cm"),             
+    legend.key.width  = unit(0.5, "cm")
+  ) +
+  labs(
+    title = "Spatial Distribution of Self-Reported Dementia Prevalence\nby Population Health Area (PHA), Australia",
+    fill  = "ASR per 100"
+  ) +
+  guides(fill = guide_colorbar(title.position = "top", title.hjust = 0.5))
+
+# ============================================================================
+# CANVAS COMPOSITION VIA COWPLOT
+# ============================================================================
+final_dementia <- ggdraw() +
+  draw_plot(p_main_dem,            x = 0.16, y = 0.02, width = 0.66, height = 0.96) +
+  
+  # Left Flank (Western and Southern States)
+  draw_plot(p_inset_darwin_dem,    x = 0.01, y = 0.68, width = 0.14, height = 0.26) +
+  draw_plot(p_inset_perth_dem,     x = 0.01, y = 0.38, width = 0.14, height = 0.26) +
+  draw_plot(p_inset_adelaide_dem,  x = 0.01, y = 0.08, width = 0.14, height = 0.26) +
+  
+  # Right Flank (Eastern States and Territories)
+  draw_plot(p_inset_brisbane_dem,  x = 0.84, y = 0.76, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_sydney_dem,    x = 0.84, y = 0.55, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_melbourne_dem, x = 0.84, y = 0.34, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_act_dem,       x = 0.84, y = 0.15, width = 0.15, height = 0.17) + 
+  draw_plot(p_inset_hobart_dem,    x = 0.84, y = 0.01, width = 0.15, height = 0.13)
+
+# Render the plot
+print(final_dementia)
+```
+
+# High Blood Pressure
+
+```{r}
+# ============================================================================
+# SCALE SETTINGS AND COLOUR PALETTE CONFIGURATION (HYPERTENSION)
+# ============================================================================
+# Extract precise distribution markers for Hypertension
+hbp_stats  <- summary(pha_map_final$hbp_asr, na.rm = TRUE)
+hbp_min    <- as.numeric(hbp_stats["Min."])   # 16.27
+hbp_median <- as.numeric(hbp_stats["Median"]) # 23.86
+hbp_max    <- as.numeric(hbp_stats["Max."])   # 33.05
+
+# Define fixed limits centered closely on real data range to prevent color washouts
+hbp_limits <- c(15, 35) 
+hbp_breaks <- c(15, 20, 23.86, 28, 33)
+hbp_labels <- c("15.0", "20.0", "23.9 (Med)", "28.0", "33.0+")
+
+# Custom Purple-to-Orange Diverging Palette for Hypertension
+hbp_palette <- colorRampPalette(c("#7b2cbf", "#b388eb", "#FDF0D5", "#F6850C", "#C5172E")) (11)
+
+# Generate the custom continuous gradient with the new color vectors
+fill_scale_hbp <- scale_fill_gradientn(
+  colors   = hbp_palette, 
+  na.value = "grey95", 
+  limits   = hbp_limits,
+  values   = rescale(c(hbp_limits[1], hbp_median, hbp_limits[2])),
+  oob      = squish,  
+  breaks   = hbp_breaks,
+  labels   = hbp_labels,
+  name     = "ASR per 100"
+)
+
+# Standardized border framework definition
+sf_border_layer <- geom_sf(color = "grey30", linewidth = 0.05, alpha = 0)
+
+# ============================================================================
+# INSET GENERATION ENGINE
+# ============================================================================
+
+make_hbp_inset <- function(bbox, title) {
+  ggplot(data = pha_map_final) +
+    geom_sf(aes(fill = hbp_asr), color = "white", linewidth = 0.1) +
+    fill_scale_hbp +
+    sf_border_layer +
+    coord_sf(
+      xlim = bbox[c("xmin", "xmax")], 
+      ylim = bbox[c("ymin", "ymax")], 
+      expand = FALSE
+    ) +
+    labs(subtitle = title) +
+    theme_void() +
+    theme(
+      plot.subtitle   = element_text(size = 9, face = "bold", hjust = 0.5),
+      panel.border    = element_rect(color = "black", fill = NA, linewidth = 0.5),
+      plot.background = element_blank(),
+      legend.position = "none" 
+    )
+}
+
+# Generate all 8 urban inset objects cropped precisely to the metropolitan windows
+p_inset_darwin_hbp    <- make_hbp_inset(bboxes$darwin,    "Greater Darwin")
+p_inset_perth_hbp     <- make_hbp_inset(bboxes$perth,     "Greater Perth")
+p_inset_adelaide_hbp  <- make_hbp_inset(bboxes$adelaide,  "Greater Adelaide")
+p_inset_brisbane_hbp  <- make_hbp_inset(bboxes$brisbane,  "Greater Brisbane")
+p_inset_sydney_hbp    <- make_hbp_inset(bboxes$sydney,    "Greater Sydney")
+p_inset_melbourne_hbp <- make_hbp_inset(bboxes$melbourne, "Greater Melbourne")
+p_inset_act_hbp       <- make_hbp_inset(bboxes$act,       "ACT Territory")
+p_inset_hobart_hbp    <- make_hbp_inset(bboxes$hobart,    "Greater Hobart")
+
+# ============================================================================
+# MAIN REGIONAL MAP GENERATION WITH SPATIAL METRICS
+# ============================================================================
+p_main_hbp <- plot_risk_factor_spatial(
+  data              = pha_map_final, 
+  fill_var          = "hbp_asr", 
+  fill_scale_custom = fill_scale_hbp, 
+  target_bbox       = NULL, 
+  show_legend       = TRUE
+) + sf_border_layer
+
+# Overlay orientation, scale reference bars, and red focal bounding frames
+p_main_hbp <- p_main_hbp +
+  annotation_north_arrow(
+    location = "tr", which_north = "true",
+    pad_x = unit(0.5, "in"), pad_y = unit(0.5, "in"),
+    style = north_arrow_fancy_orienteering
+  ) +
+  annotation_scale(
+    location = "br", width_hint = 0.2, unit_category = "metric"
+  )
+
+# Add viewport indicator red boxes over the global layout
+for (city_name in names(bboxes)) {
+  b <- bboxes[[city_name]]
+  p_main_hbp <- p_main_hbp + 
+    annotate("rect", xmin = b["xmin"], xmax = b["xmax"], 
+             ymin = b["ymin"], ymax = b["ymax"], 
+             fill = NA, color = "red", linewidth = 0.6)
+}
+
+# Complete styling themes, title assignments, and custom legend placement
+p_main_hbp <- p_main_hbp +
+  theme(
+    plot.title        = element_text(size = 13, face = "bold", hjust = 0.5),
+    legend.position   = "right",
+    legend.title      = element_text(size = 9, face = "bold"),
+    legend.text       = element_text(size = 8),             
+    legend.key.height = unit(0.7, "cm"),             
+    legend.key.width  = unit(0.5, "cm")
+  ) +
+  labs(
+    title = "Spatial Distribution of Hypertension ASR\nby Population Health Area (PHA), Australia",
+    fill  = "ASR per 100"
+  ) +
+  guides(fill = guide_colorbar(title.position = "top", title.hjust = 0.5))
+
+# ============================================================================
+# CANVAS COMPOSITION VIA COWPLOT
+# ============================================================================
+final_hbp <- ggdraw() +
+  draw_plot(p_main_hbp,            x = 0.16, y = 0.02, width = 0.66, height = 0.96) +
+  
+  # Left Flank (Western and Southern States)
+  draw_plot(p_inset_darwin_hbp,    x = 0.01, y = 0.68, width = 0.14, height = 0.26) +
+  draw_plot(p_inset_perth_hbp,     x = 0.01, y = 0.38, width = 0.14, height = 0.26) +
+  draw_plot(p_inset_adelaide_hbp,  x = 0.01, y = 0.08, width = 0.14, height = 0.26) +
+  
+  # Right Flank (Eastern States and Territories)
+  draw_plot(p_inset_brisbane_hbp,  x = 0.84, y = 0.76, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_sydney_hbp,    x = 0.84, y = 0.55, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_act_hbp,       x = 0.84, y = 0.36, width = 0.15, height = 0.17) +
+  draw_plot(p_inset_melbourne_hbp, x = 0.84, y = 0.15, width = 0.15, height = 0.20) + 
+  draw_plot(p_inset_hobart_hbp,    x = 0.84, y = 0.01, width = 0.15, height = 0.13)
+
+# Render the plot
+print(final_hbp)
+```
+
+# Diabetes
+
+```{r}
+# ============================================================================
+# SCALE SETTINGS AND COLOUR PALETTE CONFIGURATION (DIABETES)
+# ============================================================================
+# Extract precise distribution markers for Diabetes based on the data summary
+
+db_stats  <- summary(pha_map_final$diabetes_asr, na.rm = TRUE)
+db_min    <- as.numeric(db_stats["Min."])   
+db_median <- as.numeric(db_stats["Median"]) 
+db_max    <- as.numeric(db_stats["Max."])   
+
+# Define fixed limits centered closely on real data range to prevent color washouts
+db_limits <- c(1.5, 12.0) 
+db_breaks <- c(1.5, 3.5, 5.62, 8.5, 11.5)
+db_labels <- c("1.5", "3.5", "5.6 (Med)", "8.5", "11.5+")
+
+# Distinct Sequential/Diverging Palette for Diabetes: 
+db_palette <- colorRampPalette(c("#7BF1A8", "#C1FBA4", "#FFEF9F", "#e9a3c9", "#8e0152"))(11)
+
+
+# Generate the custom continuous gradient for Diabetes
+fill_scale_db <- scale_fill_gradientn(
+  colors   = db_palette, 
+  na.value = "grey95",
+  limits   = db_limits,
+  values   = rescale(c(db_limits[1], db_median, db_limits[2])),
+  oob      = squish,  
+  breaks   = db_breaks,
+  labels   = db_labels,
+  name     = "ASR per 100"
+)
+
+# Standardized border framework definition
+sf_border_layer <- geom_sf(color = "grey30", linewidth = 0.05, alpha = 0)
+
+# ============================================================================
+# DEDICATED INSET GENERATION ENGINE (DIABETES)
+# ============================================================================
+# Enforcing coord_sf as the absolute final layer to guarantee exact cropping
+make_db_inset <- function(bbox, title) {
+  ggplot(data = pha_map_final) +
+    geom_sf(aes(fill = diabetes_asr), color = "white", linewidth = 0.1) +
+    fill_scale_db +
+    sf_border_layer +
+    coord_sf(
+      xlim = bbox[c("xmin", "xmax")], 
+      ylim = bbox[c("ymin", "ymax")], 
+      expand = FALSE
+    ) +
+    labs(subtitle = title) +
+    theme_void() +
+    theme(
+      plot.subtitle   = element_text(size = 9, face = "bold", hjust = 0.5),
+      panel.border    = element_rect(color = "black", fill = NA, linewidth = 0.5),
+      plot.background = element_blank(),
+      legend.position = "none" 
+    )
+}
+
+# Generate all 8 urban inset objects cropped precisely to the metropolitan windows
+p_inset_darwin_db    <- make_db_inset(bboxes$darwin,    "Greater Darwin")
+p_inset_perth_db     <- make_db_inset(bboxes$perth,     "Greater Perth")
+p_inset_adelaide_db  <- make_db_inset(bboxes$adelaide,  "Greater Adelaide")
+p_inset_brisbane_db  <- make_db_inset(bboxes$brisbane,  "Greater Brisbane")
+p_inset_sydney_db    <- make_db_inset(bboxes$sydney,    "Greater Sydney")
+p_inset_melbourne_db <- make_db_inset(bboxes$melbourne, "Greater Melbourne")
+p_inset_act_db       <- make_db_inset(bboxes$act,       "ACT Territory")
+p_inset_hobart_db    <- make_db_inset(bboxes$hobart,    "Greater Hobart")
+
+# ============================================================================
+# MAIN REGIONAL MAP GENERATION WITH SPATIAL METRICS
+# ============================================================================
+p_main_db <- plot_risk_factor_spatial(
+  data              = pha_map_final, 
+  fill_var          = "diabetes_asr", 
+  fill_scale_custom = fill_scale_db, 
+  target_bbox       = NULL, 
+  show_legend       = TRUE
+) + sf_border_layer
+
+# Overlay orientation, scale reference bars, and red focal bounding frames
+p_main_db <- p_main_db +
+  annotation_north_arrow(
+    location = "tr", which_north = "true",
+    pad_x = unit(0.5, "in"), pad_y = unit(0.5, "in"),
+    style = north_arrow_fancy_orienteering
+  ) +
+  annotation_scale(
+    location = "br", width_hint = 0.2, unit_category = "metric"
+  )
+
+# Add viewport indicator red boxes over the global layout
+for (city_name in names(bboxes)) {
+  b <- bboxes[[city_name]]
+  p_main_db <- p_main_db + 
+    annotate("rect", xmin = b["xmin"], xmax = b["xmax"], 
+             ymin = b["ymin"], ymax = b["ymax"], 
+             fill = NA, color = "red", linewidth = 0.6)
+}
+
+# Complete styling themes, title assignments, and custom legend placement
+p_main_db <- p_main_db +
+  theme(
+    plot.title        = element_text(size = 13, face = "bold", hjust = 0.5),
+    legend.position   = "right",
+    legend.title      = element_text(size = 9, face = "bold"),
+    legend.text       = element_text(size = 8),             
+    legend.key.height = unit(0.7, "cm"),             
+    legend.key.width  = unit(0.5, "cm")
+  ) +
+  labs(
+    title = "Spatial Distribution of Diabetes ASR\nby Population Health Area (PHA), Australia",
+    fill  = "ASR per 100"
+  ) +
+  guides(fill = guide_colorbar(title.position = "top", title.hjust = 0.5))
+
+# ============================================================================
+# CANVAS COMPOSITION VIA COWPLOT
+# ============================================================================
+final_diabetes <- ggdraw() +
+  draw_plot(p_main_db,            x = 0.16, y = 0.02, width = 0.66, height = 0.96) +
+  
+  # Left Flank (Western and Southern States)
+  draw_plot(p_inset_darwin_db,    x = 0.01, y = 0.68, width = 0.14, height = 0.26) +
+  draw_plot(p_inset_perth_db,     x = 0.01, y = 0.38, width = 0.14, height = 0.26) +
+  draw_plot(p_inset_adelaide_db,  x = 0.01, y = 0.08, width = 0.14, height = 0.26) +
+  
+  # Right Flank (Eastern States and Territories)
+  draw_plot(p_inset_brisbane_db,  x = 0.84, y = 0.76, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_sydney_db,    x = 0.84, y = 0.55, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_melbourne_db, x = 0.84, y = 0.15, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_act_db,       x = 0.84, y = 0.36, width = 0.15, height = 0.17) + 
+  draw_plot(p_inset_hobart_db,    x = 0.84, y = 0.01, width = 0.15, height = 0.13)
+
+# Render the plot 
+print(final_diabetes)
+```
+
+# Smoking
+
+```{r}
+# ============================================================================
+# SCALE SETTINGS AND COLOUR PALETTE CONFIGURATION (SMOKING)
+# ============================================================================
+# Extract precise distribution markers for Smoking based on the data summary
+smoker_stats  <- summary(pha_map_final$smoker_asr, na.rm = TRUE)
+smoker_min    <- as.numeric(smoker_stats["Min."])  
+smoker_median <- as.numeric(smoker_stats["Median"]) 
+smoker_max    <- as.numeric(smoker_stats["Max."])   
+
+# Define fixed limits centered closely on real data range to prevent color washouts
+smoker_limits <- c(2.0, 36.0) 
+smoker_breaks <- c(2.0, 7.5, 12.46, 22.0, 35.0)
+smoker_labels <- c("2.0", "7.5", "12.5 (Med)", "22.0", "35.0+")
+
+# Custom Diverging Color
+smoker_palette <- colorRampPalette(c("#004e89", "#207FC6", "#FAD8BE", "#ff6b35", "#c1121f"))(11)
+
+# Generate the custom continuous gradient for Smoking
+fill_scale_smoke <- scale_fill_gradientn(
+  colors   = smoker_palette, 
+  na.value = "grey95", # Consistent missing data (NA) representation
+  limits   = smoker_limits,
+  values   = rescale(c(smoker_limits[1], smoker_median, smoker_limits[2])),
+  oob      = squish,  
+  breaks   = smoker_breaks,
+  labels   = smoker_labels,
+  name     = "ASR per 100"
+)
+
+# Standardized border framework definition
+sf_border_layer <- geom_sf(color = "grey30", linewidth = 0.05, alpha = 0)
+
+# ============================================================================
+# DEDICATED INSET GENERATION ENGINE (SMOKING)
+# ============================================================================
+# Enforcing coord_sf as the absolute final layer to guarantee exact cropping
+make_smoke_inset <- function(bbox, title) {
+  ggplot(data = pha_map_final) +
+    geom_sf(aes(fill = smoker_asr), color = "white", linewidth = 0.1) +
+    fill_scale_smoke +
+    sf_border_layer +
+    coord_sf(
+      xlim = bbox[c("xmin", "xmax")], 
+      ylim = bbox[c("ymin", "ymax")], 
+      expand = FALSE
+    ) +
+    labs(subtitle = title) +
+    theme_void() +
+    theme(
+      plot.subtitle   = element_text(size = 9, face = "bold", hjust = 0.5),
+      panel.border    = element_rect(color = "black", fill = NA, linewidth = 0.5),
+      plot.background = element_blank(),
+      legend.position = "none" 
+    )
+}
+
+# Generate all 8 urban inset objects cropped precisely to the metropolitan windows
+p_inset_darwin_smoke    <- make_smoke_inset(bboxes$darwin,    "Greater Darwin")
+p_inset_perth_smoke     <- make_smoke_inset(bboxes$perth,     "Greater Perth")
+p_inset_adelaide_smoke  <- make_smoke_inset(bboxes$adelaide,  "Greater Adelaide")
+p_inset_brisbane_smoke  <- make_smoke_inset(bboxes$brisbane,  "Greater Brisbane")
+p_inset_sydney_smoke    <- make_smoke_inset(bboxes$sydney,    "Greater Sydney")
+p_inset_melbourne_smoke <- make_smoke_inset(bboxes$melbourne, "Greater Melbourne")
+p_inset_act_smoke       <- make_smoke_inset(bboxes$act,       "ACT Territory")
+p_inset_hobart_smoke    <- make_smoke_inset(bboxes$hobart,    "Greater Hobart")
+
+# ============================================================================
+# MAIN REGIONAL MAP GENERATION WITH SPATIAL METRICS
+# ============================================================================
+p_main_smoke <- plot_risk_factor_spatial(
+  data              = pha_map_final, 
+  fill_var          = "smoker_asr", 
+  fill_scale_custom = fill_scale_smoke, 
+  target_bbox       = NULL, 
+  show_legend       = TRUE
+) + sf_border_layer
+
+# Overlay orientation, scale reference bars, and red focal bounding frames
+p_main_smoke <- p_main_smoke +
+  annotation_north_arrow(
+    location = "tr", which_north = "true",
+    pad_x = unit(0.5, "in"), pad_y = unit(0.5, "in"),
+    style = north_arrow_fancy_orienteering
+  ) +
+  annotation_scale(
+    location = "br", width_hint = 0.2, unit_category = "metric"
+  )
+
+# Add viewport indicator red boxes over the global layout
+for (city_name in names(bboxes)) {
+  b <- bboxes[[city_name]]
+  p_main_smoke <- p_main_smoke + 
+    annotate("rect", xmin = b["xmin"], xmax = b["xmax"], 
+             ymin = b["ymin"], ymax = b["ymax"], 
+             fill = NA, color = "red", linewidth = 0.6)
+}
+
+# Complete styling themes, title assignments, and custom legend placement
+p_main_smoke = p_main_smoke +
+  theme(
+    plot.title        = element_text(size = 13, face = "bold", hjust = 0.5),
+    legend.position   = "right",
+    legend.title      = element_text(size = 9, face = "bold"),
+    legend.text       = element_text(size = 8),             
+    legend.key.height = unit(0.7, "cm"),             
+    legend.key.width  = unit(0.5, "cm")
+  ) +
+  labs(
+    title = "Spatial Distribution of Current Smoker ASR\nby Population Health Area (PHA), Australia",
+    fill  = "ASR per 100"
+  ) +
+  guides(fill = guide_colorbar(title.position = "top", title.hjust = 0.5))
+
+# ============================================================================
+# CANVAS COMPOSITION VIA COWPLOT
+# ============================================================================
+final_smoking <- ggdraw() +
+  draw_plot(p_main_smoke,            x = 0.16, y = 0.02, width = 0.66, height = 0.96) +
+  
+  # Left Flank (Western and Southern States)
+  draw_plot(p_inset_darwin_smoke,    x = 0.01, y = 0.68, width = 0.14, height = 0.26) +
+  draw_plot(p_inset_perth_smoke,     x = 0.01, y = 0.38, width = 0.14, height = 0.26) +
+  draw_plot(p_inset_adelaide_smoke,  x = 0.01, y = 0.08, width = 0.14, height = 0.26) +
+  
+  # Right Flank (Eastern States and Territories)
+  draw_plot(p_inset_brisbane_smoke,  x = 0.84, y = 0.76, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_sydney_smoke,    x = 0.84, y = 0.55, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_melbourne_smoke, x = 0.84, y = 0.15, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_act_smoke,       x = 0.84, y = 0.36, width = 0.15, height = 0.17) + 
+  draw_plot(p_inset_hobart_smoke,    x = 0.84, y = 0.01, width = 0.15, height = 0.13)
+
+# Render the plot
+print(final_smoking)
+```
+
+# Obesity
+
+```{r}
+# ============================================================================
+# SCALE SETTINGS AND COLOUR PALETTE CONFIGURATION (OBESITY)
+# ============================================================================
+# Extract distribution markers from the data summary
+obese_stats  <- summary(pha_map_final$obese_asr, na.rm = TRUE)
+obese_min    <- as.numeric(obese_stats["Min."])    # 13.45
+obese_median <- as.numeric(obese_stats["Median"])  # 33.21
+obese_max    <- as.numeric(obese_stats["Max."])    # 55.26
+
+# Define fixed limits centered closely on real data range to prevent color washouts
+obese_limits <- c(12.0, 56.0) 
+obese_breaks <- c(12.0, 22.0, 33.21, 44.0, 55.0)
+obese_labels <- c("12.0", "22.0", "33.2 (Med)", "44.0", "55.0+")
+
+# Custom Diverging Palette for Obesity 
+obese_palette <- colorRampPalette(c("#769826", "#A1CB35", "#FFF0BE", "#FF9D4D", "#F62440"))(11)
+
+# Generate the custom continuous gradient for Obesity
+fill_scale_obese <- scale_fill_gradientn(
+  colors   = obese_palette, 
+  na.value = "grey95", 
+  limits   = obese_limits,
+  values   = rescale(c(obese_limits[1], obese_median, obese_limits[2])),
+  oob      = squish,  
+  breaks   = obese_breaks,
+  labels   = obese_labels,
+  name     = "ASR per 100"
+)
+
+# Standardized border framework definition
+sf_border_layer <- geom_sf(color = "grey30", linewidth = 0.05, alpha = 0)
+
+# ============================================================================
+# DEDICATED INSET GENERATION ENGINE (OBESITY)
+# ============================================================================
+# Enforcing coord_sf as the absolute final layer to guarantee exact cropping
+make_obese_inset <- function(bbox, title) {
+  ggplot(data = pha_map_final) +
+    geom_sf(aes(fill = obese_asr), color = "white", linewidth = 0.1) +
+    fill_scale_obese +
+    sf_border_layer +
+    coord_sf(
+      xlim = bbox[c("xmin", "xmax")], 
+      ylim = bbox[c("ymin", "ymax")], 
+      expand = FALSE
+    ) +
+    labs(subtitle = title) +
+    theme_void() +
+    theme(
+      plot.subtitle   = element_text(size = 9, face = "bold", hjust = 0.5),
+      panel.border    = element_rect(color = "black", fill = NA, linewidth = 0.5),
+      plot.background = element_blank(),
+      legend.position = "none" 
+    )
+}
+
+# Generate all 8 urban inset objects cropped precisely to the metropolitan windows
+p_inset_darwin_obese    <- make_obese_inset(bboxes$darwin,    "Greater Darwin")
+p_inset_perth_obese     <- make_obese_inset(bboxes$perth,     "Greater Perth")
+p_inset_adelaide_obese  <- make_obese_inset(bboxes$adelaide,  "Greater Adelaide")
+p_inset_brisbane_obese  <- make_obese_inset(bboxes$brisbane,  "Greater Brisbane")
+p_inset_sydney_obese    <- make_obese_inset(bboxes$sydney,    "Greater Sydney")
+p_inset_melbourne_obese <- make_obese_inset(bboxes$melbourne, "Greater Melbourne")
+p_inset_act_obese       <- make_obese_inset(bboxes$act,       "ACT Territory")
+p_inset_hobart_obese    <- make_obese_inset(bboxes$hobart,    "Greater Hobart")
+
+# ============================================================================
+# MAIN REGIONAL MAP GENERATION WITH SPATIAL METRICS
+# ============================================================================
+p_main_obese <- plot_risk_factor_spatial(
+  data              = pha_map_final, 
+  fill_var          = "obese_asr", 
+  fill_scale_custom = fill_scale_obese, 
+  target_bbox       = NULL, 
+  show_legend       = TRUE
+) + sf_border_layer
+
+# Overlay orientation, scale reference bars, and red focal bounding frames
+p_main_obese <- p_main_obese +
+  annotation_north_arrow(
+    location = "tr", which_north = "true",
+    pad_x = unit(0.5, "in"), pad_y = unit(0.5, "in"),
+    style = north_arrow_fancy_orienteering
+  ) +
+  annotation_scale(
+    location = "br", width_hint = 0.2, unit_category = "metric"
+  )
+
+# Add viewport indicator red boxes over the global layout
+for (city_name in names(bboxes)) {
+  b <- bboxes[[city_name]]
+  p_main_obese <- p_main_obese + 
+    annotate("rect", xmin = b["xmin"], xmax = b["xmax"], 
+             ymin = b["ymin"], ymax = b["ymax"], 
+             fill = NA, color = "red", linewidth = 0.6)
+}
+
+# Complete styling themes, title assignments, and custom legend placement
+p_main_obese <- p_main_obese +
+  theme(
+    plot.title        = element_text(size = 13, face = "bold", hjust = 0.5),
+    legend.position   = "right",
+    legend.title      = element_text(size = 9, face = "bold"),
+    legend.text       = element_text(size = 8),             
+    legend.key.height = unit(0.7, "cm"),             
+    legend.key.width  = unit(0.5, "cm")
+  ) +
+  labs(
+    title = "Spatial Distribution of Obesity ASR\nby Population Health Area (PHA), Australia",
+    fill  = "ASR per 100"
+  ) +
+  guides(fill = guide_colorbar(title.position = "top", title.hjust = 0.5))
+
+# ============================================================================
+# CANVAS COMPOSITION VIA COWPLOT
+# ============================================================================
+final_obesity <- ggdraw() +
+  draw_plot(p_main_obese,            x = 0.16, y = 0.02, width = 0.66, height = 0.96) +
+  
+  # Left Flank (Western and Southern States)
+  draw_plot(p_inset_darwin_obese,    x = 0.01, y = 0.68, width = 0.14, height = 0.26) +
+  draw_plot(p_inset_perth_obese,     x = 0.01, y = 0.38, width = 0.14, height = 0.26) +
+  draw_plot(p_inset_adelaide_obese,  x = 0.01, y = 0.08, width = 0.14, height = 0.26) +
+  
+  # Right Flank (Eastern States and Territories)
+  draw_plot(p_inset_brisbane_obese,  x = 0.84, y = 0.76, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_sydney_obese,    x = 0.84, y = 0.55, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_melbourne_obese, x = 0.84, y = 0.15, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_act_obese,       x = 0.84, y = 0.36, width = 0.15, height = 0.17) + 
+  draw_plot(p_inset_hobart_obese,    x = 0.84, y = 0.01, width = 0.15, height = 0.13)
+
+# Render the plot 
+print(final_obesity)
+```
+
+# Excessive Alcohol Consumption
+
+```{r}
+# ============================================================================
+# SCALE SETTINGS AND COLOUR PALETTE CONFIGURATION (EXCESSIVE ALCOHOL CONSUMPTION)
+# ============================================================================
+# Extract distribution markers from the summary data
+alc_stats  <- summary(pha_map_final$alcohol_asr, na.rm = TRUE)
+alc_min    <- as.numeric(alc_stats["Min."])    # 2.267
+alc_median <- as.numeric(alc_stats["Median"])  # 21.701
+alc_max    <- as.numeric(alc_stats["Max."])    # 40.803
+
+# Define fixed limits centered closely on real data range to prevent color washouts
+alc_limits <- c(2.0, 42.0) 
+alc_breaks <- c(2.0, 11.5, 21.70, 31.5, 41.0)
+alc_labels <- c("2.0", "11.5", "21.7 (Med)", "31.5", "41.0+")
+
+# Custom 5-Color Palette for Alcohol Consumption
+alc_palette <- colorRampPalette(c("#7678ed", "#b8c0ff", "#FDF0D5", "#f18701", "#c32f27")) (11)
+
+# Generate the custom continuous gradient for Alcohol Consumption
+fill_scale_alc <- scale_fill_gradientn(
+  colors   = alc_palette, 
+  na.value = "grey95", # Consistent missing data (NA) representation
+  limits   = alc_limits,
+  values   = rescale(c(alc_limits[1], alc_median, alc_limits[2])),
+  oob      = squish,  
+  breaks   = alc_breaks,
+  labels   = alc_labels,
+  name     = "ASR per 100"
+)
+
+# Standardized border framework definition
+sf_border_layer <- geom_sf(color = "grey30", linewidth = 0.05, alpha = 0)
+
+# ============================================================================
+# DEDICATED INSET GENERATION ENGINE (EXCESSIVE ALCOHOL CONSUMPTION)
+# ============================================================================
+# Enforcing coord_sf as the absolute final layer to guarantee exact cropping
+make_alc_inset <- function(bbox, title) {
+  ggplot(data = pha_map_final) +
+    geom_sf(aes(fill = alcohol_asr), color = "white", linewidth = 0.1) +
+    fill_scale_alc +
+    sf_border_layer +
+    coord_sf(
+      xlim = bbox[c("xmin", "xmax")], 
+      ylim = bbox[c("ymin", "ymax")], 
+      expand = FALSE
+    ) +
+    labs(subtitle = title) +
+    theme_void() +
+    theme(
+      plot.subtitle   = element_text(size = 9, face = "bold", hjust = 0.5),
+      panel.border    = element_rect(color = "black", fill = NA, linewidth = 0.5),
+      plot.background = element_blank(),
+      legend.position = "none" 
+    )
+}
+
+# Generate all 8 urban inset objects cropped precisely to the metropolitan windows
+p_inset_darwin_alc    <- make_alc_inset(bboxes$darwin,    "Greater Darwin")
+p_inset_perth_alc     <- make_alc_inset(bboxes$perth,     "Greater Perth")
+p_inset_adelaide_alc  <- make_alc_inset(bboxes$adelaide,  "Greater Adelaide")
+p_inset_brisbane_alc  <- make_alc_inset(bboxes$brisbane,  "Greater Brisbane")
+p_inset_sydney_alc    <- make_alc_inset(bboxes$sydney,    "Greater Sydney")
+p_inset_melbourne_alc <- make_alc_inset(bboxes$melbourne, "Greater Melbourne")
+p_inset_act_alc       <- make_alc_inset(bboxes$act,       "ACT Territory")
+p_inset_hobart_alc    <- make_alc_inset(bboxes$hobart,    "Greater Hobart")
+
+# ============================================================================
+# MAIN REGIONAL MAP GENERATION WITH SPATIAL METRICS
+# ============================================================================
+p_main_alc <- plot_risk_factor_spatial(
+  data              = pha_map_final, 
+  fill_var          = "alcohol_asr", 
+  fill_scale_custom = fill_scale_alc, 
+  target_bbox       = NULL, 
+  show_legend       = TRUE
+) + sf_border_layer
+
+# Overlay orientation, scale reference bars, and red focal bounding frames
+p_main_alc <- p_main_alc +
+  annotation_north_arrow(
+    location = "tr", which_north = "true",
+    pad_x = unit(0.5, "in"), pad_y = unit(0.5, "in"),
+    style = north_arrow_fancy_orienteering
+  ) +
+  annotation_scale(
+    location = "br", width_hint = 0.2, unit_category = "metric"
+  )
+
+# Add viewport indicator red boxes over the global layout
+for (city_name in names(bboxes)) {
+  b <- bboxes[[city_name]]
+  p_main_alc <- p_main_alc + 
+    annotate("rect", xmin = b["xmin"], xmax = b["xmax"], 
+             ymin = b["ymin"], ymax = b["ymax"], 
+             fill = NA, color = "red", linewidth = 0.6)
+}
+
+# Complete styling themes, title assignments, and custom legend placement
+p_main_alc <- p_main_alc +
+  theme(
+    plot.title        = element_text(size = 13, face = "bold", hjust = 0.5),
+    legend.position   = "right",
+    legend.title      = element_text(size = 9, face = "bold"),
+    legend.text       = element_text(size = 8),             
+    legend.key.height = unit(0.7, "cm"),             
+    legend.key.width  = unit(0.5, "cm")
+  ) +
+  labs(
+    title = "Spatial Distribution of Excessive Alcohol Consumption ASR\nby Population Health Area (PHA), Australia",
+    fill  = "ASR per 100"
+  ) +
+  guides(fill = guide_colorbar(title.position = "top", title.hjust = 0.5))
+
+# ============================================================================
+# CANVAS COMPOSITION VIA COWPLOT
+# ============================================================================
+final_alcohol <- ggdraw() +
+  draw_plot(p_main_alc,            x = 0.16, y = 0.02, width = 0.66, height = 0.96) +
+  
+  # Left Flank (Western and Southern States)
+  draw_plot(p_inset_darwin_alc,    x = 0.01, y = 0.68, width = 0.14, height = 0.26) +
+  draw_plot(p_inset_perth_alc,     x = 0.01, y = 0.38, width = 0.14, height = 0.26) +
+  draw_plot(p_inset_adelaide_alc,  x = 0.01, y = 0.08, width = 0.14, height = 0.26) +
+  
+  # Right Flank (Eastern States and Territories)
+  draw_plot(p_inset_brisbane_alc,  x = 0.84, y = 0.76, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_sydney_alc,    x = 0.84, y = 0.55, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_melbourne_alc, x = 0.84, y = 0.15, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_act_alc,       x = 0.84, y = 0.36, width = 0.15, height = 0.17) + 
+  draw_plot(p_inset_hobart_alc,    x = 0.84, y = 0.01, width = 0.15, height = 0.13)
+
+# Render the plot 
+print(final_alcohol)
+```
+
+# Physical Inactivity
+
+```{r}
+# ============================================================================
+# SCALE SETTINGS AND COLOUR PALETTE CONFIGURATION (PHYSICAL INACTIVITY)
+# ============================================================================
+# Extract distribution markers automatically from the summary data
+pi_stats  <- summary(pha_map_final$physical_inactivity_asr, na.rm = TRUE)
+pi_min    <- as.numeric(pi_stats["Min."])    # 55.48
+pi_median <- as.numeric(pi_stats["Median"])  # 78.21
+pi_max    <- as.numeric(pi_stats["Max."])    # 88.52
+
+# Define fixed limits centered closely on real data range to prevent color washouts
+pi_limits <- c(54.0, 89.0) 
+pi_breaks <- c(54.0, 66.0, 78.21, 84.0, 88.5)
+pi_labels <- c("54.0", "66.0", "78.2 (Med)", "84.0", "88.5+")
+
+# Custom High-Contrast Sequential Palette for Physical Inactivity
+pi_palette <- colorRampPalette(c("#697EFF","#90CAF9","#CFEBFF", "#FF6060", "#D51C39"))(11) 
+
+# Generate the custom continuous gradient for Physical Inactivity
+fill_scale_pi <- scale_fill_gradientn(
+  colors   = pi_palette, 
+  na.value = "grey95",
+  limits   = pi_limits,
+  values   = rescale(c(pi_limits[1], pi_median, pi_limits[2])),
+  oob      = squish,  
+  breaks   = pi_breaks,
+  labels   = pi_labels,
+  name     = "ASR per 100"
+)
+
+# Standardized border framework definition
+sf_border_layer <- geom_sf(color = "grey30", linewidth = 0.05, alpha = 0)
+
+# ============================================================================
+# DEDICATED INSET GENERATION ENGINE (PHYSICAL INACTIVITY)
+# ============================================================================
+# Enforcing coord_sf as the absolute final layer to guarantee exact cropping
+make_pi_inset <- function(bbox, title) {
+  ggplot(data = pha_map_final) +
+    geom_sf(aes(fill = physical_inactivity_asr), 
+            color = "white", linewidth = 0.1) +
+    fill_scale_pi +
+    sf_border_layer +
+    coord_sf(
+      xlim = bbox[c("xmin", "xmax")], 
+      ylim = bbox[c("ymin", "ymax")], 
+      expand = FALSE
+    ) +
+    labs(subtitle = title) +
+    theme_void() +
+    theme(
+      plot.subtitle   = element_text(size = 9, face = "bold", hjust = 0.5),
+      panel.border    = element_rect(color = "black", fill = NA, linewidth = 0.5),
+      plot.background = element_blank(),
+      legend.position = "none" 
+    )
+}
+
+# Generate all 8 urban inset objects cropped precisely to the metropolitan windows
+p_inset_darwin_pi    <- make_pi_inset(bboxes$darwin,    "Greater Darwin")
+p_inset_perth_pi     <- make_pi_inset(bboxes$perth,     "Greater Perth")
+p_inset_adelaide_pi  <- make_pi_inset(bboxes$adelaide,  "Greater Adelaide")
+p_inset_brisbane_pi  <- make_pi_inset(bboxes$brisbane,  "Greater Brisbane")
+p_inset_sydney_pi    <- make_pi_inset(bboxes$sydney,    "Greater Sydney")
+p_inset_melbourne_pi <- make_pi_inset(bboxes$melbourne, "Greater Melbourne")
+p_inset_act_pi       <- make_pi_inset(bboxes$act,       "ACT Territory")
+p_inset_hobart_pi    <- make_pi_inset(bboxes$hobart,    "Greater Hobart")
+
+# ============================================================================
+# MAIN REGIONAL MAP GENERATION WITH SPATIAL METRICS
+# ============================================================================
+p_main_pi <- plot_risk_factor_spatial(
+  data              = pha_map_final, 
+  fill_var          = "physical_inactivity_asr", 
+  fill_scale_custom = fill_scale_pi, 
+  target_bbox       = NULL, 
+  show_legend       = TRUE
+) + sf_border_layer
+
+# Overlay orientation, scale reference bars, and red focal bounding frames
+p_main_pi <- p_main_pi +
+  annotation_north_arrow(
+    location = "tr", which_north = "true",
+    pad_x = unit(0.5, "in"), pad_y = unit(0.5, "in"),
+    style = north_arrow_fancy_orienteering
+  ) +
+  annotation_scale(
+    location = "br", width_hint = 0.2, unit_category = "metric"
+  )
+
+# Add viewport indicator red boxes over the global layout
+for (city_name in names(bboxes)) {
+  b <- bboxes[[city_name]]
+  p_main_pi <- p_main_pi + 
+    annotate("rect", xmin = b["xmin"], xmax = b["xmax"], 
+             ymin = b["ymin"], ymax = b["ymax"], 
+             fill = NA, color = "red", linewidth = 0.6)
+}
+
+# Complete styling themes, title assignments, and custom legend placement
+p_main_pi <- p_main_pi +
+  theme(
+    plot.title        = element_text(size = 13, face = "bold", hjust = 0.5),
+    legend.position   = "right",
+    legend.title      = element_text(size = 9, face = "bold"),
+    legend.text       = element_text(size = 8),             
+    legend.key.height = unit(0.7, "cm"),             
+    legend.key.width  = unit(0.5, "cm")
+  ) +
+  labs(
+    title = "Spatial Distribution of Physical Inactivity ASR\nby Population Health Area (PHA), Australia",
+    fill  = "ASR per 100"
+  ) +
+  guides(fill = guide_colorbar(title.position = "top", title.hjust = 0.5))
+
+# ============================================================================
+# CANVAS COMPOSITION VIA COWPLOT
+# ============================================================================
+final_physical_inactivity <- ggdraw() +
+  draw_plot(p_main_pi,            x = 0.16, y = 0.02, width = 0.66, height = 0.96) +
+  
+  # Left Flank (Western and Southern States)
+  draw_plot(p_inset_darwin_pi,    x = 0.01, y = 0.68, width = 0.14, height = 0.26) +
+  draw_plot(p_inset_perth_pi,     x = 0.01, y = 0.38, width = 0.14, height = 0.26) +
+  draw_plot(p_inset_adelaide_pi,  x = 0.01, y = 0.08, width = 0.14, height = 0.26) +
+  
+  # Right Flank (Eastern States and Territories)
+  draw_plot(p_inset_brisbane_pi,  x = 0.84, y = 0.76, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_sydney_pi,    x = 0.84, y = 0.55, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_melbourne_pi, x = 0.84, y = 0.15, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_act_pi,       x = 0.84, y = 0.36, width = 0.15, height = 0.17) + 
+  draw_plot(p_inset_hobart_pi,    x = 0.84, y = 0.01, width = 0.15, height = 0.13)
+
+# Render the corrected publication-ready plot canvas
+print(final_physical_inactivity)
+```
+
+# Mental Health
+
+```{r}
+# ============================================================================
+# SCALE SETTINGS AND COLOUR PALETTE CONFIGURATION (MENTAL HEALTH)
+# ============================================================================
+# Extract precise distribution markers automatically from the summary data
+mh_stats  <- summary(pha_map_final$mental_health_asr, na.rm = TRUE)
+mh_min    <- as.numeric(mh_stats["Min."])    # 3.439
+mh_median <- as.numeric(mh_stats["Median"])  # 10.756
+mh_max    <- as.numeric(mh_stats["Max."])    # 19.749
+
+# Define fixed limits centered closely on real data range to prevent color washouts
+mh_limits <- c(3.0, 20.0) 
+mh_breaks <- c(3.0, 7.0, 10.76, 15.0, 19.5)
+mh_labels <- c("3.0", "7.0", "10.8 (Med)", "15.0", "19.5+")
+
+# Custom High-Contrast Palette for Mental Health
+mh_palette <- colorRampPalette(c("#63C5A7","#B3F3CD", "#fceade", "#ff8a5b", "#ea526f"))(11)
+
+# Generate the custom continuous gradient for Mental Health
+fill_scale_mh <- scale_fill_gradientn(
+  colors   = mh_palette, 
+  na.value = "grey95", 
+  limits   = mh_limits,
+  values   = rescale(c(mh_limits[1], mh_median, mh_limits[2])),
+  oob      = squish,  
+  breaks   = mh_breaks,
+  labels   = mh_labels,
+  name     = "ASR per 100"
+)
+
+# Standardized border framework definition
+sf_border_layer <- geom_sf(color = "grey30", linewidth = 0.05, alpha = 0)
+
+# ============================================================================
+# DEDICATED INSET GENERATION ENGINE (MENTAL HEALTH)
+# ============================================================================
+# Enforcing coord_sf as the absolute final layer to guarantee exact cropping
+make_mh_inset <- function(bbox, title) {
+  ggplot(data = pha_map_final) +
+    geom_sf(aes(fill = mental_health_asr), color = "white", linewidth = 0.1) +
+    fill_scale_mh +
+    sf_border_layer +
+    coord_sf(
+      xlim = bbox[c("xmin", "xmax")], 
+      ylim = bbox[c("ymin", "ymax")], 
+      expand = FALSE
+    ) +
+    labs(subtitle = title) +
+    theme_void() +
+    theme(
+      plot.subtitle   = element_text(size = 9, face = "bold", hjust = 0.5),
+      panel.border    = element_rect(color = "black", fill = NA, linewidth = 0.5),
+      plot.background = element_blank(),
+      legend.position = "none" 
+    )
+}
+
+# Generate all 8 urban inset objects cropped precisely to the metropolitan windows
+p_inset_darwin_mh    <- make_mh_inset(bboxes$darwin,    "Greater Darwin")
+p_inset_perth_mh     <- make_mh_inset(bboxes$perth,     "Greater Perth")
+p_inset_adelaide_mh  <- make_mh_inset(bboxes$adelaide,  "Greater Adelaide")
+p_inset_brisbane_mh  <- make_mh_inset(bboxes$brisbane,  "Greater Brisbane")
+p_inset_sydney_mh    <- make_mh_inset(bboxes$sydney,    "Greater Sydney")
+p_inset_melbourne_mh <- make_mh_inset(bboxes$melbourne, "Greater Melbourne")
+p_inset_act_mh       <- make_mh_inset(bboxes$act,       "ACT Territory")
+p_inset_hobart_mh    <- make_mh_inset(bboxes$hobart,    "Greater Hobart")
+
+# ============================================================================
+# MAIN REGIONAL MAP GENERATION WITH SPATIAL METRICS
+# ============================================================================
+p_main_mh <- plot_risk_factor_spatial(
+  data              = pha_map_final, 
+  fill_var          = "mental_health_asr", 
+  fill_scale_custom = fill_scale_mh, 
+  target_bbox       = NULL, 
+  show_legend       = TRUE
+) + sf_border_layer
+
+# Overlay orientation, scale reference bars, and red focal bounding frames
+p_main_mh <- p_main_mh +
+  annotation_north_arrow(
+    location = "tr", which_north = "true",
+    pad_x = unit(0.5, "in"), pad_y = unit(0.5, "in"),
+    style = north_arrow_fancy_orienteering
+  ) +
+  annotation_scale(
+    location = "br", width_hint = 0.2, unit_category = "metric"
+  )
+
+# Add viewport indicator red boxes over the global layout
+for (city_name in names(bboxes)) {
+  b <- bboxes[[city_name]]
+  p_main_mh <- p_main_mh + 
+    annotate("rect", xmin = b["xmin"], xmax = b["xmax"], 
+             ymin = b["ymin"], ymax = b["ymax"], 
+             fill = NA, color = "red", linewidth = 0.6)
+}
+
+# Complete styling themes, title assignments, and custom legend placement
+p_main_mh <- p_main_mh +
+  theme(
+    plot.title        = element_text(size = 13, face = "bold", hjust = 0.5),
+    legend.position   = "right",
+    legend.title      = element_text(size = 9, face = "bold"),
+    legend.text       = element_text(size = 8),             
+    legend.key.height = unit(0.7, "cm"),             
+    legend.key.width  = unit(0.5, "cm")
+  ) +
+  labs(
+    title = "Spatial Distribution of Mental Health Condition ASR\nby Population Health Area (PHA), Australia",
+    fill  = "ASR per 100"
+  ) +
+  guides(fill = guide_colorbar(title.position = "top", title.hjust = 0.5))
+
+# ============================================================================
+# CANVAS COMPOSITION VIA COWPLOT
+# ============================================================================
+final_mental_health <- ggdraw() +
+  draw_plot(p_main_mh,            x = 0.16, y = 0.02, width = 0.66, height = 0.96) +
+  
+  # Left Flank (Western and Southern States)
+  draw_plot(p_inset_darwin_mh,    x = 0.01, y = 0.68, width = 0.14, height = 0.26) +
+  draw_plot(p_inset_perth_mh,     x = 0.01, y = 0.38, width = 0.14, height = 0.26) +
+  draw_plot(p_inset_adelaide_mh,  x = 0.01, y = 0.08, width = 0.14, height = 0.26) +
+  
+  # Right Flank (Eastern States and Territories)
+  draw_plot(p_inset_brisbane_mh,  x = 0.84, y = 0.76, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_sydney_mh,    x = 0.84, y = 0.55, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_melbourne_mh, x = 0.84, y = 0.15, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_act_mh,       x = 0.84, y = 0.36, width = 0.15, height = 0.17) + 
+  draw_plot(p_inset_hobart_mh,    x = 0.84, y = 0.01, width = 0.15, height = 0.13)
+
+# Render the corrected publication-ready plot canvas
+print(final_mental_health)
+```
+
+# Low Education
+
+```{r}
+# ============================================================================
+# SCALE SETTINGS AND COLOUR PALETTE CONFIGURATION (LOW EDUCATION)
+# ============================================================================
+# Extract precise distribution markers automatically from the summary data
+edu_stats  <- summary(pha_map_final$low_education_asr, na.rm = TRUE)
+edu_min    <- as.numeric(edu_stats["Min."])    # 4.905
+edu_median <- as.numeric(edu_stats["Median"])  # 26.673
+edu_max    <- as.numeric(edu_stats["Max."])    # 53.661
+
+# Define fixed limits centered closely on real data range to prevent color washouts
+edu_limits <- c(4.0, 54.0) 
+edu_breaks <- c(4.0, 15.0, 26.67, 40.0, 53.5)
+edu_labels <- c("4.0", "15.0", "26.7 (Med)", "40.0", "53.5+")
+
+# Custom High-Contrast Sequential Palette for Low Education
+edu_palette <- colorRampPalette(c("#5aa9e6", "#7fc8f8", "#FEE5B4", "#fe9929", "#d62828"))(11)
+
+# Generate the custom continuous gradient for Low Education
+fill_scale_edu <- scale_fill_gradientn(
+  colors   = edu_palette, 
+  na.value = "grey95",
+  limits   = edu_limits,
+  values   = rescale(c(edu_limits[1], edu_median, edu_limits[2])),
+  oob      = squish,  
+  breaks   = edu_breaks,
+  labels   = edu_labels,
+  name     = "ASR per 100"
+)
+
+# Standardized border framework definition
+sf_border_layer <- geom_sf(color = "grey30", linewidth = 0.05, alpha = 0)
+
+# ============================================================================
+# DEDICATED INSET GENERATION ENGINE (LOW EDUCATION)
+# ============================================================================
+# Enforcing coord_sf as the absolute final layer to guarantee exact cropping
+make_edu_inset <- function(bbox, title) {
+  ggplot(data = pha_map_final) +
+    geom_sf(aes(fill = low_education_asr), color = "white", linewidth = 0.1) +
+    fill_scale_edu +
+    sf_border_layer +
+    coord_sf(
+      xlim = bbox[c("xmin", "xmax")], 
+      ylim = bbox[c("ymin", "ymax")], 
+      expand = FALSE
+    ) +
+    labs(subtitle = title) +
+    theme_void() +
+    theme(
+      plot.subtitle   = element_text(size = 9, face = "bold", hjust = 0.5),
+      panel.border    = element_rect(color = "black", fill = NA, linewidth = 0.5),
+      plot.background = element_blank(),
+      legend.position = "none" 
+    )
+}
+
+# Generate all 8 urban inset objects cropped precisely to the metropolitan windows
+p_inset_darwin_edu    <- make_edu_inset(bboxes$darwin,    "Greater Darwin")
+p_inset_perth_edu     <- make_edu_inset(bboxes$perth,     "Greater Perth")
+p_inset_adelaide_edu  <- make_edu_inset(bboxes$adelaide,  "Greater Adelaide")
+p_inset_brisbane_edu  <- make_edu_inset(bboxes$brisbane,  "Greater Brisbane")
+p_inset_sydney_edu    <- make_edu_inset(bboxes$sydney,    "Greater Sydney")
+p_inset_melbourne_edu <- make_edu_inset(bboxes$melbourne, "Greater Melbourne")
+p_inset_act_edu       <- make_edu_inset(bboxes$act,       "ACT Territory")
+p_inset_hobart_edu    <- make_edu_inset(bboxes$hobart,    "Greater Hobart")
+
+# ============================================================================
+# MAIN REGIONAL MAP GENERATION WITH SPATIAL METRICS
+# ============================================================================
+p_main_edu <- plot_risk_factor_spatial(
+  data              = pha_map_final, 
+  fill_var          = "low_education_asr", 
+  fill_scale_custom = fill_scale_edu, 
+  target_bbox       = NULL, 
+  show_legend       = TRUE
+) + sf_border_layer
+
+# Overlay orientation, scale reference bars, and red focal bounding frames
+p_main_edu <- p_main_edu +
+  annotation_north_arrow(
+    location = "tr", which_north = "true",
+    pad_x = unit(0.5, "in"), pad_y = unit(0.5, "in"),
+    style = north_arrow_fancy_orienteering
+  ) +
+  annotation_scale(
+    location = "br", width_hint = 0.2, unit_category = "metric"
+  )
+
+# Add viewport indicator red boxes over the global layout
+for (city_name in names(bboxes)) {
+  b <- bboxes[[city_name]]
+  p_main_edu <- p_main_edu + 
+    annotate("rect", xmin = b["xmin"], xmax = b["xmax"], 
+             ymin = b["ymin"], ymax = b["ymax"], 
+             fill = NA, color = "red", linewidth = 0.6)
+}
+
+# Complete styling themes, title assignments, and custom legend placement
+p_main_edu <- p_main_edu +
+  theme(
+    plot.title        = element_text(size = 13, face = "bold", hjust = 0.5),
+    legend.position   = "right",
+    legend.title      = element_text(size = 9, face = "bold"),
+    legend.text       = element_text(size = 8),             
+    legend.key.height = unit(0.7, "cm"),             
+    legend.key.width  = unit(0.5, "cm")
+  ) +
+  labs(
+    title = "Spatial Distribution of Low Education ASR\nby Population Health Area (PHA), Australia",
+    fill  = "ASR per 100"
+  ) +
+  guides(fill = guide_colorbar(title.position = "top", title.hjust = 0.5))
+
+# ============================================================================
+# CANVAS COMPOSITION VIA COWPLOT
+# ============================================================================
+final_low_education <- ggdraw() +
+  draw_plot(p_main_edu,            x = 0.16, y = 0.02, width = 0.66, height = 0.96) +
+  
+  # Left Flank (Western and Southern States)
+  draw_plot(p_inset_darwin_edu,    x = 0.01, y = 0.68, width = 0.14, height = 0.26) +
+  draw_plot(p_inset_perth_edu,     x = 0.01, y = 0.38, width = 0.14, height = 0.26) +
+  draw_plot(p_inset_adelaide_edu,  x = 0.01, y = 0.08, width = 0.14, height = 0.26) +
+  
+  # Right Flank (Eastern States and Territories)
+  draw_plot(p_inset_brisbane_edu,  x = 0.84, y = 0.76, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_sydney_edu,    x = 0.84, y = 0.55, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_melbourne_edu, x = 0.84, y = 0.15, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_act_edu,       x = 0.84, y = 0.36, width = 0.15, height = 0.17) + 
+  draw_plot(p_inset_hobart_edu,    x = 0.84, y = 0.01, width = 0.15, height = 0.13)
+
+# Render the corrected publication-ready plot canvas
+print(final_low_education)
+```
+
+# Social Isolation
+
+```{r}
+# ============================================================================
+# SCALE SETTINGS AND COLOUR PALETTE CONFIGURATION (SOCIAL ISOLATION)
+# ============================================================================
+# Extract precise distribution markers automatically from the summary data
+iso_stats  <- summary(pha_map_final$soc_iso_asr, na.rm = TRUE)
+iso_min    <- as.numeric(iso_stats["Min."])    # 0.00
+iso_median <- as.numeric(iso_stats["Median"])  # 23.37
+iso_max    <- as.numeric(iso_stats["Max."])    # 41.17
+
+# Define fixed limits centered closely on real data range to prevent color washouts
+iso_limits <- c(0.0, 42.0) 
+iso_breaks <- c(0.0, 11.5, 23.37, 32.5, 41.0)
+iso_labels <- c("0.0", "11.5", "23.4 (Med)", "32.5", "41.0+")
+
+# Custom High-Contrast Sequential Palette for Social Isolation
+iso_palette <- colorRampPalette(c("#00b4d8", "#90e0ef", "#fff3b0", "#f6aa1c", "#bc3908"))(11)
+
+# Generate the custom continuous gradient for Social Isolation
+fill_scale_iso <- scale_fill_gradientn(
+  colors   = iso_palette, 
+  na.value = "grey95", 
+  limits   = iso_limits,
+  values   = rescale(c(iso_limits[1], iso_median, iso_limits[2])),
+  oob      = squish,  
+  breaks   = iso_breaks,
+  labels   = iso_labels,
+  name     = "ASR per 100"
+)
+
+# Standardized border framework definition
+sf_border_layer <- geom_sf(color = "grey30", linewidth = 0.05, alpha = 0)
+
+# ============================================================================
+# DEDICATED INSET GENERATION ENGINE (SOCIAL ISOLATION)
+# ============================================================================
+# Enforcing coord_sf as the absolute final layer to guarantee exact cropping
+make_iso_inset <- function(bbox, title) {
+  ggplot(data = pha_map_final) +
+    geom_sf(aes(fill = soc_iso_asr), color = "white", linewidth = 0.1) +
+    fill_scale_iso +
+    sf_border_layer +
+    coord_sf(
+      xlim = bbox[c("xmin", "xmax")], 
+      ylim = bbox[c("ymin", "ymax")], 
+      expand = FALSE
+    ) +
+    labs(subtitle = title) +
+    theme_void() +
+    theme(
+      plot.subtitle   = element_text(size = 9, face = "bold", hjust = 0.5),
+      panel.border    = element_rect(color = "black", fill = NA, linewidth = 0.5),
+      plot.background = element_blank(),
+      legend.position = "none" 
+    )
+}
+
+# Generate all 8 urban inset objects cropped precisely to the metropolitan windows
+p_inset_darwin_iso    <- make_iso_inset(bboxes$darwin,    "Greater Darwin")
+p_inset_perth_iso     <- make_iso_inset(bboxes$perth,     "Greater Perth")
+p_inset_adelaide_iso  <- make_iso_inset(bboxes$adelaide,  "Greater Adelaide")
+p_inset_brisbane_iso  <- make_iso_inset(bboxes$brisbane,  "Greater Brisbane")
+p_inset_sydney_iso    <- make_iso_inset(bboxes$sydney,    "Greater Sydney")
+p_inset_melbourne_iso <- make_iso_inset(bboxes$melbourne, "Greater Melbourne")
+p_inset_act_iso       <- make_iso_inset(bboxes$act,       "ACT Territory")
+p_inset_hobart_iso    <- make_iso_inset(bboxes$hobart,    "Greater Hobart")
+
+# ============================================================================
+# MAIN REGIONAL MAP GENERATION WITH SPATIAL METRICS
+# ============================================================================
+p_main_iso <- plot_risk_factor_spatial(
+  data              = pha_map_final, 
+  fill_var          = "soc_iso_asr", 
+  fill_scale_custom = fill_scale_iso, 
+  target_bbox       = NULL, 
+  show_legend       = TRUE
+) + sf_border_layer
+
+# Overlay orientation, scale reference bars, and red focal bounding frames
+p_main_iso <- p_main_iso +
+  annotation_north_arrow(
+    location = "tr", which_north = "true",
+    pad_x = unit(0.5, "in"), pad_y = unit(0.5, "in"),
+    style = north_arrow_fancy_orienteering
+  ) +
+  annotation_scale(
+    location = "br", width_hint = 0.2, unit_category = "metric"
+  )
+
+# Add viewport indicator red boxes over the global layout
+for (city_name in names(bboxes)) {
+  b <- bboxes[[city_name]]
+  p_main_iso <- p_main_iso + 
+    annotate("rect", xmin = b["xmin"], xmax = b["xmax"], 
+             ymin = b["ymin"], ymax = b["ymax"], 
+             fill = NA, color = "red", linewidth = 0.6)
+}
+
+# Complete styling themes, title assignments, and custom legend placement
+p_main_iso <- p_main_iso +
+  theme(
+    plot.title        = element_text(size = 13, face = "bold", hjust = 0.5),
+    legend.position   = "right",
+    legend.title      = element_text(size = 9, face = "bold"),
+    legend.text       = element_text(size = 8),             
+    legend.key.height = unit(0.7, "cm"),             
+    legend.key.width  = unit(0.5, "cm")
+  ) +
+  labs(
+    title = "Spatial Distribution of Social Isolation ASR\nby Population Health Area (PHA), Australia",
+    fill  = "ASR per 100"
+  ) +
+  guides(fill = guide_colorbar(title.position = "top", title.hjust = 0.5))
+
+# ============================================================================
+# CANVAS COMPOSITION VIA COWPLOT
+# ============================================================================
+final_social_isolation <- ggdraw() +
+  draw_plot(p_main_iso,            x = 0.16, y = 0.02, width = 0.66, height = 0.96) +
+  
+  # Left Flank (Western and Southern States)
+  draw_plot(p_inset_darwin_iso,    x = 0.01, y = 0.68, width = 0.14, height = 0.26) +
+  draw_plot(p_inset_perth_iso,     x = 0.01, y = 0.38, width = 0.14, height = 0.26) +
+  draw_plot(p_inset_adelaide_iso,  x = 0.01, y = 0.08, width = 0.14, height = 0.26) +
+  
+  # Right Flank (Eastern States and Territories)
+  draw_plot(p_inset_brisbane_iso,  x = 0.84, y = 0.76, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_sydney_iso,    x = 0.84, y = 0.55, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_melbourne_iso, x = 0.84, y = 0.15, width = 0.15, height = 0.20) +
+  draw_plot(p_inset_act_iso,       x = 0.84, y = 0.36, width = 0.15, height = 0.17) + 
+  draw_plot(p_inset_hobart_iso,    x = 0.84, y = 0.01, width = 0.15, height = 0.13)
+
+# Render the corrected publication-ready plot canvas
+print(final_social_isolation)
+```
+
+# Save all the final maps
+
+```{r}
+
+# Define the target output directory and ensure it exists
+output_dir <- here("Risk Factor Maps", "Distribution")
+if (!dir.exists(output_dir)) {
+  dir.create(output_dir, recursive = TRUE)
+}
+
+# Define a list mapping target filenames to their respective map objects
+maps_to_save <- list(
+  "dementia.png"            = final_dementia,
+  "hbp.png"                 = final_hbp,
+  "diabetes.png"            = final_diabetes,
+  "smoking.png"             = final_smoking,
+  "obesity.png"             = final_obesity,
+  "alcohol.png"             = final_alcohol,
+  "physical_inactivity.png" = final_physical_inactivity,
+  "mental_health.png"       = final_mental_health,
+  "low_education.png"       = final_low_education,
+  "social_isolation.png"    = final_social_isolation
+)
+
+# Iterate through the list and export each high-resolution canvas to the folder
+for (file_name in names(maps_to_save)) {
+  file_path <- file.path(output_dir, file_name)
+  
+  ggsave(
+    filename = file_path,
+    plot     = maps_to_save[[file_name]],
+    width    = 12,      
+    height   = 8.5,      
+    dpi      = 300,
+    units    = "in",
+    bg       = "white"
+  )
+}
+```
+
